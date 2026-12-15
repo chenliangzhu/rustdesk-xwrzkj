@@ -256,6 +256,46 @@ class XwrzRelayStatusPill extends StatefulWidget {
   State<XwrzRelayStatusPill> createState() => _XwrzRelayStatusPillState();
 }
 
+const String _kXwrzAliyunServer = '112.126.74.165';
+const String _kXwrzAliyunApi = 'http://112.126.74.165:21114';
+const String _kXwrzAliyunPubKey =
+    'i6SpK4UIhUo3WDHmleUOpTwWxnAudxlyXxqSmNCOOHM=';
+bool _xwrzServerConfigChecked = false;
+
+/// Automatically heals stale legacy Tencent Cloud (xwrzkj.site / 82.156.10.118)
+/// entries in RustDesk2.toml on both Windows and iOS so upgrades connect to
+/// Alibaba Cloud 112.126.74.165 without manual server reconfiguration.
+Future<void> ensureXwrzAliyunServerConfig({bool force = false}) async {
+  if (_xwrzServerConfigChecked && !force) return;
+  _xwrzServerConfigChecked = true;
+  try {
+    final curSrv =
+        (await bind.mainGetOption(key: 'custom-rendezvous-server')).trim();
+    final curRelay = (await bind.mainGetOption(key: 'relay-server')).trim();
+    final curApi = (await bind.mainGetOption(key: 'api-server')).trim();
+    final curKey = (await bind.mainGetOption(key: 'key')).trim();
+
+    bool isRetiredHost(String v) =>
+        v.contains('xwrzkj.site') || v.contains('82.156.10.118');
+
+    final needFix = force ||
+        isRetiredHost(curSrv) ||
+        isRetiredHost(curRelay) ||
+        isRetiredHost(curApi) ||
+        curKey.startsWith('JzQ89UuXQ2q') ||
+        (curSrv == _kXwrzAliyunServer && curApi.isEmpty);
+
+    if (needFix) {
+      await bind.mainSetOption(
+          key: 'custom-rendezvous-server', value: _kXwrzAliyunServer);
+      await bind.mainSetOption(
+          key: 'relay-server', value: _kXwrzAliyunServer);
+      await bind.mainSetOption(key: 'api-server', value: _kXwrzAliyunApi);
+      await bind.mainSetOption(key: 'key', value: _kXwrzAliyunPubKey);
+    }
+  } catch (_) {}
+}
+
 class _XwrzRelayStatusPillState extends State<XwrzRelayStatusPill> {
   Timer? _timer;
   int _statusNum = 1;
@@ -263,8 +303,13 @@ class _XwrzRelayStatusPillState extends State<XwrzRelayStatusPill> {
   @override
   void initState() {
     super.initState();
-    _poll();
+    _initAndPoll();
     _timer = Timer.periodic(const Duration(seconds: 2), (_) => _poll());
+  }
+
+  Future<void> _initAndPoll() async {
+    await ensureXwrzAliyunServerConfig();
+    await _poll();
   }
 
   Future<void> _poll() async {
@@ -354,13 +399,19 @@ class _XwrzRelayStatusPillState extends State<XwrzRelayStatusPill> {
       ),
     );
 
-    if (widget.onTap == null) return pill;
+    if (widget.onTap == null && _statusNum > 0) return pill;
     return Semantics(
       button: true,
       label: label,
       child: InkWell(
         borderRadius: BorderRadius.circular(999),
-        onTap: widget.onTap,
+        onTap: () async {
+          if (_statusNum <= 0) {
+            await ensureXwrzAliyunServerConfig(force: true);
+            await _poll();
+          }
+          widget.onTap?.call();
+        },
         child: pill,
       ),
     );
@@ -384,6 +435,7 @@ class XwrzAccountSyncCard extends StatelessWidget {
         return InkWell(
           borderRadius: BorderRadius.circular(14),
           onTap: () async {
+            await ensureXwrzAliyunServerConfig();
             await loginDialog();
             // Switch PeerTabPage to Cloud Device List (index 3) automatically after login!
             if (gFFI.userModel.isLogin) {

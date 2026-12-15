@@ -176,55 +176,58 @@ class _PeerTabPageState extends State<PeerTabPage>
             key: ValueKey(t),
             index: counter,
             child: Obx(
-              () => Tooltip(
-                preferBelow: false,
-                message: model.tabTooltip(t),
-                onTriggered: isMobile ? mobileShowTabVisibilityMenu : null,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(9),
-                  onTap: isOptionFixed(kOptionPeerTabIndex)
-                      ? null
-                      : () async {
-                          await handleTabSelection(t);
-                          await bind.setLocalFlutterOption(
-                              k: kOptionPeerTabIndex, v: t.toString());
-                        },
-                  onHover: (value) => hover.value = value,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 150),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    margin: const EdgeInsets.symmetric(horizontal: 1.5),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? tok.surfaceCard
-                          : (hover.value
-                              ? tok.surfaceCard.withOpacity(0.5)
-                              : Colors.transparent),
-                      borderRadius: BorderRadius.circular(9),
-                      border: selected
-                          ? Border.all(color: tok.borderHairline, width: 0.8)
-                          : null,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(model.tabIcon(t), size: 15.5, color: fg),
-                        const SizedBox(width: 5),
-                        Text(
-                          _shortTabTitle(t, model),
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight:
-                                selected ? FontWeight.w700 : FontWeight.w500,
-                            color: fg,
+              () {
+                final isHovered = hover.value;
+                return Tooltip(
+                  preferBelow: false,
+                  message: model.tabTooltip(t),
+                  onTriggered: isMobile ? mobileShowTabVisibilityMenu : null,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(9),
+                    onTap: isOptionFixed(kOptionPeerTabIndex)
+                        ? null
+                        : () async {
+                            await handleTabSelection(t);
+                            await bind.setLocalFlutterOption(
+                                k: kOptionPeerTabIndex, v: t.toString());
+                          },
+                    onHover: (value) => hover.value = value,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 150),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 5),
+                      margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? tok.surfaceCard
+                            : (isHovered
+                                ? tok.surfaceCard.withOpacity(0.5)
+                                : Colors.transparent),
+                        borderRadius: BorderRadius.circular(9),
+                        border: selected
+                            ? Border.all(color: tok.borderHairline, width: 0.8)
+                            : null,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(model.tabIcon(t), size: 15.5, color: fg),
+                          const SizedBox(width: 5),
+                          Text(
+                            _shortTabTitle(t, model),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight:
+                                  selected ? FontWeight.w700 : FontWeight.w500,
+                              color: fg,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           );
         }).toList(),
