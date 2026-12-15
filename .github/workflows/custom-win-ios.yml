@@ -140,6 +140,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: xwrz-win-x64
+          cache-on-failure: "true"
 
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11
@@ -153,6 +154,7 @@ jobs:
         with:
           path: C:\vcpkg\installed
           key: vcpkg-x64-windows-static-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json') }}
+          save-always: true
 
       - name: Install vcpkg dependencies (x64-windows-static)
         if: steps.vcpkg-win-cache.outputs.cache-hit != 'true'
@@ -247,6 +249,7 @@ jobs:
         with:
           path: ${{ env.VCPKG_ROOT }}/installed
           key: vcpkg-arm64-ios-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json') }}
+          save-always: true
 
       - name: Install vcpkg dependencies (arm64-ios)
         if: steps.vcpkg-ios-cache.outputs.cache-hit != 'true'
@@ -264,6 +267,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: xwrz-ios-arm64
+          cache-on-failure: "true"
 
       - name: Build Rust core static library (liblibrustdesk.a)
         run: |
