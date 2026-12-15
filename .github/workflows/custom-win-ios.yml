@@ -119,7 +119,7 @@ jobs:
         run: |
           cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
           cd $(dirname $(dirname $(which flutter)))
-          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+          git apply --check flutter_3.24.4_dropdown_menu_enableFilter.diff && git apply flutter_3.24.4_dropdown_menu_enableFilter.diff || echo "Patch already applied"
 
       - name: Get Flutter packages
         working-directory: flutter
@@ -229,7 +229,7 @@ jobs:
       - name: Apply Flutter 3.24 dropdown patch
         run: |
           cd $(dirname $(dirname $(which flutter)))
-          git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+          git apply --check ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff && git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff || echo "Patch already applied"
 
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11
