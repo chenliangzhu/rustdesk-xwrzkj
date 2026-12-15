@@ -28,6 +28,11 @@ on:
         required: false
         default: false
         type: boolean
+      macos_runner:
+        description: "macOS Runner 标签（如 macos-latest, macos-14, macos-26-intel）"
+        required: false
+        default: "macos-latest"
+        type: string
 
 env:
   RUST_VERSION: "1.75"
@@ -200,7 +205,7 @@ jobs:
   # 3. 编译苹果手机 iOS (arm64) 星网远控定制版 Flutter 客户端并打包 .ipa
   build-ios:
     if: ${{ inputs.build_ios }}
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     steps:
       - name: Install native build dependencies
         run: brew install nasm yasm
