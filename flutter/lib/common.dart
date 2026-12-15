@@ -248,18 +248,18 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
 class MyTheme {
   MyTheme._();
 
-  static const Color grayBg = Color(0xFFEFEFF2);
-  static const Color accent = Color(0xFF0071FF);
-  static const Color accent50 = Color(0x770071FF);
-  static const Color accent80 = Color(0xAA0071FF);
-  static const Color canvasColor = Color(0xFF212121);
-  static const Color border = Color(0xFFCCCCCC);
-  static const Color idColor = Color(0xFF00B6F0);
-  static const Color darkGray = Color.fromARGB(255, 148, 148, 148);
-  static const Color cmIdColor = Color(0xFF21790B);
-  static const Color dark = Colors.black87;
-  static const Color button = Color(0xFF2C8CFF);
-  static const Color hoverBorder = Color(0xFF999999);
+  static const Color grayBg = Color(0xFFF3F6FB);
+  static const Color accent = Color(0xFF0055D4);
+  static const Color accent50 = Color(0x770055D4);
+  static const Color accent80 = Color(0xCC0055D4);
+  static const Color canvasColor = Color(0xFF141B26);
+  static const Color border = Color(0xFFDCE3EE);
+  static const Color idColor = Color(0xFF0055D4);
+  static const Color darkGray = Color(0xFF475569);
+  static const Color cmIdColor = Color(0xFF047857);
+  static const Color dark = Color(0xFF0F172A);
+  static const Color button = Color(0xFF0055D4);
+  static const Color hoverBorder = Color(0xFF64748B);
 
   // ListTile
   static const ListTileThemeData listTileTheme = ListTileThemeData(
