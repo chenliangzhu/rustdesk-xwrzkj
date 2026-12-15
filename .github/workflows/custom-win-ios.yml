@@ -24,9 +24,9 @@ on:
         default: "com.xwrzkj.rustdesk"
         type: string
       force_always_relay:
-        description: "客户端默认强制全程走服务器中转"
+        description: "客户端默认强制全程走服务器中转（false=直连优先+中转兜底，延迟最低）"
         required: false
-        default: true
+        default: false
         type: boolean
 
 env:

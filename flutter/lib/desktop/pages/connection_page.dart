@@ -322,7 +322,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '输入目标 9 位设备 ID，通过 xwrzkj.site 200M 中转服务器直连',
+                      '输入目标 9 位设备 ID，或在下方「设备列表」一键直连名下主机',
                       style: TextStyle(
                         fontSize: 12.5,
                         color: t.textSecondary,

@@ -1434,6 +1434,7 @@ class InputModel {
   /// Send scroll event with scroll distance [y].
   Future<void> scroll(int y) async {
     if (isViewCamera) return;
+    await flushPendingMouseMove();
     await bind.sessionSendMouse(
         sessionId: sessionId,
         msg: json
@@ -1468,6 +1469,7 @@ class InputModel {
   Future<void> sendMouse(String type, MouseButtons button) async {
     if (!keyboardPerm) return;
     if (isViewCamera) return;
+    await flushPendingMouseMove();
     await _sendMouseUnchecked(type, button);
   }
 
@@ -1500,15 +1502,60 @@ class InputModel {
     }
   }
 
+  Timer? _moveCoalesceTimer;
+  int? _pendingMoveX;
+  int? _pendingMoveY;
+  int _lastSentMoveMs = 0;
+  int? _lastSentX;
+  int? _lastSentY;
+  static const int _kMoveFrameIntervalMs = 15; // ~66Hz smooth coalesced stream
+
+  Future<void> flushPendingMouseMove() async {
+    _moveCoalesceTimer?.cancel();
+    _moveCoalesceTimer = null;
+    final px = _pendingMoveX;
+    final py = _pendingMoveY;
+    _pendingMoveX = null;
+    _pendingMoveY = null;
+    if (px == null || py == null) return;
+    if (px == _lastSentX && py == _lastSentY) return;
+    _lastSentX = px;
+    _lastSentY = py;
+    _lastSentMoveMs = DateTime.now().millisecondsSinceEpoch;
+    await bind.sessionSendMouse(
+        sessionId: sessionId,
+        msg: json.encode(modify({'x': '$px', 'y': '$py'})));
+  }
+
   /// Send mouse movement event with distance in [x] and [y].
+  /// Coalesces 120Hz/240Hz mobile touch bursts to 66Hz to eliminate TCP relay queue lag while keeping 0ms local cursor.
   Future<void> moveMouse(double x, double y) async {
     if (!keyboardPerm) return;
     if (isViewCamera) return;
-    var x2 = x.toInt();
-    var y2 = y.toInt();
-    await bind.sessionSendMouse(
-        sessionId: sessionId,
-        msg: json.encode(modify({'x': '$x2', 'y': '$y2'})));
+    final x2 = x.toInt();
+    final y2 = y.toInt();
+    if (x2 == _lastSentX && y2 == _lastSentY && _pendingMoveX == null) return;
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final elapsed = nowMs - _lastSentMoveMs;
+    if (elapsed >= _kMoveFrameIntervalMs && _moveCoalesceTimer == null) {
+      _lastSentX = x2;
+      _lastSentY = y2;
+      _lastSentMoveMs = nowMs;
+      unawaited(bind.sessionSendMouse(
+          sessionId: sessionId,
+          msg: json.encode(modify({'x': '$x2', 'y': '$y2'}))));
+    } else {
+      _pendingMoveX = x2;
+      _pendingMoveY = y2;
+      _moveCoalesceTimer ??= Timer(
+        Duration(
+            milliseconds: (_kMoveFrameIntervalMs - elapsed).clamp(2, 16)),
+        () {
+          unawaited(flushPendingMouseMove());
+        },
+      );
+    }
   }
 
   /// Send relative mouse movement for mobile clients (virtual joystick).

@@ -632,8 +632,12 @@ class LoginWidgetOP extends StatelessWidget {
 class LoginWidgetUserPass extends StatelessWidget {
   final TextEditingController username;
   final TextEditingController pass;
+  final TextEditingController? confirmPass;
+  final bool isRegisterMode;
+  final ValueChanged<bool>? onToggleMode;
   final String? usernameMsg;
   final String? passMsg;
+  final String? confirmPassMsg;
   final bool isInProgress;
   final RxString curOP;
   final Function() onLogin;
@@ -643,8 +647,12 @@ class LoginWidgetUserPass extends StatelessWidget {
     this.userFocusNode,
     required this.username,
     required this.pass,
+    this.confirmPass,
+    this.isRegisterMode = false,
+    this.onToggleMode,
     required this.usernameMsg,
     required this.passMsg,
+    this.confirmPassMsg,
     required this.isInProgress,
     required this.curOP,
     required this.onLogin,
@@ -652,48 +660,128 @@ class LoginWidgetUserPass extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final segBg = isDark ? const Color(0xFF1D2736) : const Color(0xFFEEF2F8);
+    final segActive = isDark ? const Color(0xFF141B26) : Colors.white;
+    final accent = isDark ? const Color(0xFF2563EB) : const Color(0xFF0055D4);
+
     return Padding(
-        padding: EdgeInsets.all(0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            const SizedBox(height: 8.0),
-            DialogTextField(
-                title: translate(DialogTextField.kUsernameTitle),
-                controller: username,
-                focusNode: userFocusNode,
-                prefixIcon: DialogTextField.kUsernameIcon,
-                errorText: usernameMsg),
-            PasswordWidget(
-              controller: pass,
-              autoFocus: false,
-              reRequestFocus: true,
-              errorText: passMsg,
-            ),
-            // NOT use Offstage to wrap LinearProgressIndicator
-            if (isInProgress) const LinearProgressIndicator(),
-            const SizedBox(height: 12.0),
-            FittedBox(
-                child:
-                    Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Container(
-                height: 38,
-                width: 200,
-                child: Obx(() => ElevatedButton(
-                      child: Text(
-                        translate('Login'),
-                        style: TextStyle(fontSize: 16),
-                      ),
-                      onPressed: curOP.value.isEmpty && !isInProgress
-                          ? () {
-                              onLogin();
-                            }
-                          : null,
-                    )),
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (onToggleMode != null)
+            Container(
+              height: 40,
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                color: segBg,
+                borderRadius: BorderRadius.circular(11),
               ),
-            ])),
-          ],
-        ));
+              child: Row(
+                children: [
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => onToggleMode!(false),
+                      child: Container(
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: !isRegisterMode ? segActive : Colors.transparent,
+                          borderRadius: BorderRadius.circular(8.5),
+                        ),
+                        child: Text(
+                          '登录账号',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: !isRegisterMode
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => onToggleMode!(true),
+                      child: Container(
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: isRegisterMode ? segActive : Colors.transparent,
+                          borderRadius: BorderRadius.circular(8.5),
+                        ),
+                        child: Text(
+                          '注册新账号',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: isRegisterMode
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          DialogTextField(
+            title: '账号 / 手机号',
+            controller: username,
+            focusNode: userFocusNode,
+            prefixIcon: DialogTextField.kUsernameIcon,
+            errorText: usernameMsg,
+          ),
+          PasswordWidget(
+            controller: pass,
+            autoFocus: false,
+            reRequestFocus: true,
+            errorText: passMsg,
+          ),
+          if (isRegisterMode && confirmPass != null)
+            PasswordWidget(
+              title: '确认密码',
+              controller: confirmPass!,
+              autoFocus: false,
+              reRequestFocus: false,
+              errorText: confirmPassMsg,
+            ),
+          if (isInProgress)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: LinearProgressIndicator(),
+            ),
+          const SizedBox(height: 14.0),
+          SizedBox(
+            height: 44,
+            child: Obx(
+              () => ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: accent,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                onPressed: curOP.value.isEmpty && !isInProgress
+                    ? () => onLogin()
+                    : null,
+                child: Text(
+                  isRegisterMode ? '注册并同步设备' : '立即登录',
+                  style: const TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -726,6 +814,8 @@ Future<bool?> _openLoginDialog() async {
   var username =
       TextEditingController(text: UserModel.getLocalUserInfo()?['name'] ?? '');
   var password = TextEditingController();
+  var confirmPassword = TextEditingController();
+  var isRegisterMode = false;
   final userFocusNode = FocusNode();
   if (!hideAccountPasswordLogin) {
     userFocusNode.requestFocus();
@@ -734,6 +824,7 @@ Future<bool?> _openLoginDialog() async {
 
   String? usernameMsg;
   String? passwordMsg;
+  String? confirmPasswordMsg;
   var isInProgress = false;
   final oidcAuth = _OidcAuthController();
   final curOP = oidcAuth.curOP;
@@ -768,6 +859,12 @@ Future<bool?> _openLoginDialog() async {
     password.addListener(() {
       if (passwordMsg != null) {
         setState(() => passwordMsg = null);
+      }
+    });
+
+    confirmPassword.addListener(() {
+      if (confirmPasswordMsg != null) {
+        setState(() => confirmPasswordMsg = null);
       }
     });
 
@@ -833,30 +930,42 @@ Future<bool?> _openLoginDialog() async {
       if (curOP.value.isNotEmpty || isInProgress) {
         return;
       }
-      // validate
-      if (username.text.isEmpty) {
-        setState(() => usernameMsg = translate('Username missed'));
+      if (username.text.trim().isEmpty) {
+        setState(() => usernameMsg = '请输入账号或手机号');
         return;
       }
       if (password.text.isEmpty) {
-        setState(() => passwordMsg = translate('Password missed'));
+        setState(() => passwordMsg = '请输入密码');
         return;
+      }
+      if (isRegisterMode) {
+        if (password.text.length < 4) {
+          setState(() => passwordMsg = '密码长度至少 4 位');
+          return;
+        }
+        if (confirmPassword.text != password.text) {
+          setState(() => confirmPasswordMsg = '两次输入的密码不一致');
+          return;
+        }
       }
       curOP.value = 'rustdesk';
       setState(() => isInProgress = true);
       try {
-        final resp = await gFFI.userModel.login(LoginRequest(
-            username: username.text,
+        final req = LoginRequest(
+            username: username.text.trim(),
             password: password.text,
             id: await bind.mainGetMyId(),
             uuid: await bind.mainGetUuid(),
             autoLogin: true,
-            type: HttpType.kAuthReqTypeAccount));
+            type: HttpType.kAuthReqTypeAccount);
+        final resp = isRegisterMode
+            ? await gFFI.userModel.register(req)
+            : await gFFI.userModel.login(req);
         await handleLoginResponse(resp, true, close);
       } on RequestException catch (err) {
         passwordMsg = translate(err.cause);
       } catch (err) {
-        passwordMsg = "Unknown Error: $err";
+        passwordMsg = "网络或服务异常: $err";
       }
       curOP.value = '';
       setState(() => isInProgress = false);
@@ -952,7 +1061,7 @@ Future<bool?> _openLoginDialog() async {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          translate('Login'),
+          isRegisterMode ? '注册星网远控账号' : '登录星网远控账号',
         ).marginOnly(top: MyTheme.dialogPadding),
         MouseRegion(
           onEnter: (_) => setState(() => isCloseHovered = true),
@@ -994,8 +1103,19 @@ Future<bool?> _openLoginDialog() async {
             LoginWidgetUserPass(
               username: username,
               pass: password,
+              confirmPass: confirmPassword,
+              isRegisterMode: isRegisterMode,
+              onToggleMode: (val) {
+                setState(() {
+                  isRegisterMode = val;
+                  usernameMsg = null;
+                  passwordMsg = null;
+                  confirmPasswordMsg = null;
+                });
+              },
               usernameMsg: usernameMsg,
               passMsg: passwordMsg,
+              confirmPassMsg: confirmPasswordMsg,
               isInProgress: isInProgress,
               curOP: curOP,
               onLogin: onLogin,
@@ -1009,7 +1129,9 @@ Future<bool?> _openLoginDialog() async {
     );
   }).whenComplete(oidcAuth.close);
 
-  if (res != null) {
+  if (res == true) {
+    gFFI.userModel.refreshCurrentUser();
+  } else if (res != null) {
     await UserModel.updateOtherModels();
   }
 

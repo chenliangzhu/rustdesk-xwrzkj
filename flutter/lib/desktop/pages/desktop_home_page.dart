@@ -100,11 +100,15 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         ),
       ),
       const Padding(
-        padding: EdgeInsets.fromLTRB(20, 0, 20, 14),
+        padding: EdgeInsets.fromLTRB(20, 0, 20, 10),
         child: Align(
           alignment: Alignment.centerLeft,
           child: XwrzRelayStatusPill(),
         ),
+      ),
+      const Padding(
+        padding: EdgeInsets.fromLTRB(20, 0, 20, 12),
+        child: XwrzAccountSyncCard(compact: true),
       ),
       if (!isOutgoingOnly) buildWorkstationPassCard(context, t),
       if (isOutgoingOnly) buildTip(context, t),

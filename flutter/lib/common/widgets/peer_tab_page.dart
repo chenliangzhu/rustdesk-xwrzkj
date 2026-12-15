@@ -24,6 +24,7 @@ import 'package:pull_down_button/pull_down_button.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
+import '../xwrz_design.dart';
 import '../../models/platform_model.dart';
 
 class PeerTabPage extends StatefulWidget {
@@ -86,7 +87,7 @@ class _PeerTabPageState extends State<PeerTabPage>
               : PeerUiType.list;
     }
     hideAbTagsPanel.value =
-        bind.mainGetLocalOption(key: kOptionHideAbTagsPanel) == 'Y';
+        bind.mainGetLocalOption(key: kOptionHideAbTagsPanel) != 'N';
   }
 
   Future<void> handleTabSelection(int tabIndex) async {
@@ -111,10 +112,10 @@ class _PeerTabPageState extends State<PeerTabPage>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Obx(() => SizedBox(
-              height: 32,
+              height: 40,
               child: Container(
                 padding: stateGlobal.isPortrait.isTrue
-                    ? EdgeInsets.symmetric(horizontal: 2)
+                    ? const EdgeInsets.symmetric(horizontal: 2)
                     : null,
                 child: selectionWrap(Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
@@ -135,55 +136,100 @@ class _PeerTabPageState extends State<PeerTabPage>
     );
   }
 
+  String _shortTabTitle(int tabIndex, PeerTabModel model) {
+    switch (tabIndex) {
+      case 0:
+        return '最近';
+      case 1:
+        return '收藏';
+      case 2:
+        return '局域网';
+      case 3:
+        return '设备列表';
+      case 4:
+        return '我的电脑';
+      default:
+        return model.tabTooltip(tabIndex);
+    }
+  }
+
   Widget _createSwitchBar(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
+    final tok = XwrzTokens.of(context);
     var counter = -1;
-    return ReorderableListView(
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: tok.surfaceSubtle,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: ReorderableListView(
         buildDefaultDragHandles: false,
         onReorder: model.reorder,
         scrollDirection: Axis.horizontal,
-        physics: NeverScrollableScrollPhysics(),
         children: model.visibleEnabledOrderedIndexs.map((t) {
           final selected = model.currentTab == t;
-          final color = selected
-              ? MyTheme.tabbar(context).selectedTextColor
-              : MyTheme.tabbar(context).unSelectedTextColor
-            ?..withOpacity(0.5);
+          final fg = selected ? tok.accentText : tok.textSecondary;
           final hover = false.obs;
-          final deco = BoxDecoration(
-              color: Theme.of(context).colorScheme.background,
-              borderRadius: BorderRadius.circular(6));
-          final decoBorder = BoxDecoration(
-              border: Border(
-            bottom: BorderSide(width: 2, color: color!),
-          ));
           counter += 1;
           return ReorderableDragStartListener(
-              key: ValueKey(t),
-              index: counter,
-              child: Obx(() => Tooltip(
-                    preferBelow: false,
-                    message: model.tabTooltip(t),
-                    onTriggered: isMobile ? mobileShowTabVisibilityMenu : null,
-                    child: InkWell(
-                      child: Container(
-                        decoration: (hover.value
-                            ? (selected ? decoBorder : deco)
-                            : (selected ? decoBorder : null)),
-                        child: Icon(model.tabIcon(t), color: color)
-                            .paddingSymmetric(horizontal: 4),
-                      ).paddingSymmetric(horizontal: 4),
-                      onTap: isOptionFixed(kOptionPeerTabIndex)
-                          ? null
-                          : () async {
-                              await handleTabSelection(t);
-                              await bind.setLocalFlutterOption(
-                                  k: kOptionPeerTabIndex, v: t.toString());
-                            },
-                      onHover: (value) => hover.value = value,
+            key: ValueKey(t),
+            index: counter,
+            child: Obx(
+              () => Tooltip(
+                preferBelow: false,
+                message: model.tabTooltip(t),
+                onTriggered: isMobile ? mobileShowTabVisibilityMenu : null,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(9),
+                  onTap: isOptionFixed(kOptionPeerTabIndex)
+                      ? null
+                      : () async {
+                          await handleTabSelection(t);
+                          await bind.setLocalFlutterOption(
+                              k: kOptionPeerTabIndex, v: t.toString());
+                        },
+                  onHover: (value) => hover.value = value,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? tok.surfaceCard
+                          : (hover.value
+                              ? tok.surfaceCard.withOpacity(0.5)
+                              : Colors.transparent),
+                      borderRadius: BorderRadius.circular(9),
+                      border: selected
+                          ? Border.all(color: tok.borderHairline, width: 0.8)
+                          : null,
                     ),
-                  )));
-        }).toList());
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(model.tabIcon(t), size: 15.5, color: fg),
+                        const SizedBox(width: 5),
+                        Text(
+                          _shortTabTitle(t, model),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight:
+                                selected ? FontWeight.w700 : FontWeight.w500,
+                            color: fg,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
   }
 
   Widget _createPeersView() {

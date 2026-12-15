@@ -1317,6 +1317,13 @@ fn get_api_server_(api: String, custom: String) -> String {
             return format!("http://{}", s);
         }
     }
+    if !config::RENDEZVOUS_SERVERS.is_empty() && !config::RENDEZVOUS_SERVERS[0].is_empty() {
+        let host = config::RENDEZVOUS_SERVERS[0]
+            .split(':')
+            .next()
+            .unwrap_or(config::RENDEZVOUS_SERVERS[0]);
+        return format!("http://{}:{}", host, config::RENDEZVOUS_PORT - 2);
+    }
     "https://admin.rustdesk.com".to_owned()
 }
 

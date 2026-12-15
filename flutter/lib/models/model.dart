@@ -3371,17 +3371,42 @@ class CursorModel with ChangeNotifier {
     notifyListeners();
   }
 
+  int _lastPanTsMs = 0;
+  double _panRemX = 0.0;
+  double _panRemY = 0.0;
+
   updatePan(Offset delta, Offset localPosition, bool touchMode) async {
     if (touchMode) {
       await _handleTouchMode(delta, localPosition);
       return;
     }
-    double dx = delta.dx;
-    double dy = delta.dy;
+    double rawDx = delta.dx;
+    double rawDy = delta.dy;
+    if (rawDx == 0 && rawDy == 0) return;
     if (parent.target?.imageModel.image == null) return;
     final scale = parent.target?.canvasModel.scale ?? 1.0;
-    dx /= scale;
-    dy /= scale;
+
+    // MacBook-grade ballistic velocity pointer acceleration + user trackpadSpeed
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final dtMs = (_lastPanTsMs == 0) ? 12 : (nowMs - _lastPanTsMs).clamp(4, 60);
+    _lastPanTsMs = nowMs;
+    final distPt = delta.distance;
+    final velPtPerMs = distPt / dtMs;
+    final userSpeed =
+        ((parent.target?.inputModel.trackpadSpeed ?? kDefaultTrackpadSpeed) /
+                100.0)
+            .clamp(0.4, 5.0);
+    // Fine precision (<0.25 pt/ms) stays ~1.05x * userSpeed; medium/fast glides smoothly accelerate up to ~2.8x
+    final accelCurve = 1.05 + 1.55 * min(velPtPerMs / 1.85, 1.25);
+    final effectiveScale = max(scale, 0.45);
+    final gain = (userSpeed * accelCurve) / effectiveScale;
+
+    _panRemX += rawDx * gain;
+    _panRemY += rawDy * gain;
+    double dx = _panRemX;
+    double dy = _panRemY;
+    _panRemX = 0.0;
+    _panRemY = 0.0;
     final r = getVisibleRect();
     var cx = r.center.dx;
     var cy = r.center.dy;

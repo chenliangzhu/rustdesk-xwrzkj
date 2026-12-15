@@ -4,8 +4,11 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/login.dart';
+import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:get/get.dart';
 
 /// Apple HIG semantic design tokens & functional-layer components for XWRZ Remote.
 /// All foreground/background pairs are verified >= 4.5:1 WCAG AA contrast in both Light and Dark appearances.
@@ -304,19 +307,19 @@ class _XwrzRelayStatusPillState extends State<XwrzRelayStatusPill> {
       bg = t.signalReadyBg;
       border = t.signalReadyBorder;
       icon = Icons.verified_rounded;
-      label = widget.compact ? '专线已就绪' : 'xwrzkj.site 专线中转已就绪';
+      label = widget.compact ? '阿里云已就绪' : '阿里云专线服务已就绪';
     } else if (_statusNum == 0) {
       fg = t.signalWarnFg;
       bg = t.signalWarnBg;
       border = t.signalWarnBorder;
       icon = Icons.sync_rounded;
-      label = widget.compact ? '正在连接中转' : '正在连接 xwrzkj.site 中转...';
+      label = widget.compact ? '正在连接专线' : '正在连接阿里云专线...';
     } else {
       fg = t.signalErrorFg;
       bg = t.signalErrorBg;
       border = t.signalErrorBorder;
       icon = Icons.error_outline_rounded;
-      label = widget.compact ? '中转未连接' : '中转服务未就绪 · 点击检查';
+      label = widget.compact ? '服务未连接' : '专线服务未连接 · 点击检查';
     }
 
     final pill = Container(
@@ -361,5 +364,161 @@ class _XwrzRelayStatusPillState extends State<XwrzRelayStatusPill> {
         child: pill,
       ),
     );
+  }
+}
+
+/// Account & Cloud Device Sync bar for both iPhone and Windows Desktop.
+class XwrzAccountSyncCard extends StatelessWidget {
+  final bool compact;
+
+  const XwrzAccountSyncCard({Key? key, this.compact = false}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final t = XwrzTokens.of(context);
+    return Obx(() {
+      final uname = gFFI.userModel.userName.value.trim();
+      final loggedIn = uname.isNotEmpty;
+
+      if (!loggedIn) {
+        return InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () async {
+            await loginDialog();
+            // Switch PeerTabPage to Cloud Device List (index 3) automatically after login!
+            if (gFFI.userModel.isLogin) {
+              gFFI.peerTabModel.setCurrentTab(3);
+            }
+          },
+          child: Container(
+            padding: EdgeInsets.symmetric(
+                horizontal: compact ? 12 : 14, vertical: compact ? 9 : 11),
+            decoration: BoxDecoration(
+              color: t.surfaceCard,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: t.borderHairline, width: 1),
+              boxShadow: t.cardShadow,
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: t.accentSoftBg,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Icon(Icons.person_add_alt_1_rounded,
+                      size: 17, color: t.accentText),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '登录 / 注册星网账号',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: t.textPrimary,
+                        ),
+                      ),
+                      Text(
+                        '自动同步名下电脑至手机端设备列表',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: t.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right_rounded,
+                    size: 19, color: t.textSecondary),
+              ],
+            ),
+          ),
+        );
+      }
+
+      return Container(
+        padding: EdgeInsets.symmetric(
+            horizontal: compact ? 12 : 14, vertical: compact ? 8 : 10),
+        decoration: BoxDecoration(
+          color: t.surfaceCard,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: t.borderHairline, width: 1),
+          boxShadow: t.cardShadow,
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: t.signalReadyBg,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Icon(Icons.verified_user_rounded,
+                  size: 17, color: t.signalReadyFg),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: InkWell(
+                onTap: () {
+                  gFFI.peerTabModel.setCurrentTab(3);
+                  gFFI.abModel
+                      .pullAb(force: ForcePullAb.listAndCurrent, quiet: false);
+                },
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      uname,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: t.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      '云端设备列表已同步 · 点击查看',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: t.signalReadyFg,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: '刷新设备列表',
+              onPressed: () {
+                gFFI.userModel.refreshCurrentUser();
+                showToast('正在同步云端设备列表...');
+              },
+              icon: Icon(Icons.sync_rounded, size: 17, color: t.textSecondary),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: '退出账号',
+              onPressed: () => gFFI.userModel.logOut(),
+              icon:
+                  Icon(Icons.logout_rounded, size: 17, color: t.textSecondary),
+            ),
+          ],
+        ),
+      );
+    });
   }
 }

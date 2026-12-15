@@ -435,6 +435,8 @@ class _RawTouchGestureDetectorRegionState
       if (!inputModel.relativeMouseMode.value) {
         await inputModel.sendMouse('up', MouseButtons.left);
       }
+    } else {
+      await inputModel.flushPendingMouseMove();
     }
   }
 

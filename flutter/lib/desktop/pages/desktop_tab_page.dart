@@ -45,9 +45,9 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
     Get.put<DesktopTabController>(tabController);
     tabController.add(TabInfo(
         key: kTabLabelHomePage,
-        label: kTabLabelHomePage,
-        selectedIcon: Icons.home_sharp,
-        unselectedIcon: Icons.home_outlined,
+        label: '星网远控工作台',
+        selectedIcon: Icons.grid_view_rounded,
+        unselectedIcon: Icons.grid_view_outlined,
         closable: false,
         page: DesktopHomePage(
           key: const ValueKey(kTabLabelHomePage),

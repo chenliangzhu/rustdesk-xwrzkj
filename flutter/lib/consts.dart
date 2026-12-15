@@ -317,7 +317,7 @@ const double kMaxMoreQuality = 2000;
 // trackpad speed
 const String kKeyTrackpadSpeed = 'trackpad-speed';
 const int kMinTrackpadSpeed = 10;
-const int kDefaultTrackpadSpeed = 100;
+const int kDefaultTrackpadSpeed = 145;
 const int kMaxTrackpadSpeed = 1000;
 
 // relative mouse mode

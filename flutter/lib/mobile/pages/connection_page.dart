@@ -119,11 +119,17 @@ class _ConnectionPageState extends State<ConnectionPage> {
       slivers: [
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
             child: Center(
               child: ConstrainedBox(
                 constraints: kMobilePageConstraints,
-                child: _buildHeroConsoleCard(context, t),
+                child: Column(
+                  children: [
+                    const XwrzAccountSyncCard(),
+                    const SizedBox(height: 12),
+                    _buildHeroConsoleCard(context, t),
+                  ],
+                ),
               ),
             ),
           ),
@@ -188,7 +194,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '全程通过 xwrzkj.site 200M 加密通道直达',
+                      '阿里云智能加速（直连优先 + 专线中转兜底）',
                       style: TextStyle(
                         fontSize: 12.5,
                         color: t.textSecondary,

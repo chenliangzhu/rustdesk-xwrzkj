@@ -150,6 +150,58 @@ class _GestureHelpState extends State<GestureHelp> {
                           ],
                         ),
                       ),
+                      if (!_touchMode && widget.inputModel != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6.0, bottom: 4.0),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text(
+                                '指针速度: ',
+                                style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600),
+                              ),
+                              ...[
+                                ('精准 1.0x', 100),
+                                ('顺滑 1.5x', 150),
+                                ('极速 2.2x', 220),
+                              ].map((preset) {
+                                final cur = widget.inputModel!.trackpadSpeed;
+                                final active = (cur - preset.$2).abs() <= 22;
+                                return Padding(
+                                  padding: const EdgeInsets.only(left: 6.0),
+                                  child: ChoiceChip(
+                                    label: Text(
+                                      preset.$1,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: active
+                                            ? Colors.white
+                                            : Theme.of(context)
+                                                .textTheme
+                                                .bodyMedium
+                                                ?.color,
+                                      ),
+                                    ),
+                                    selected: active,
+                                    selectedColor: MyTheme.accent,
+                                    onSelected: (_) async {
+                                      await bind.sessionSetTrackpadSpeed(
+                                        sessionId: widget.inputModel!.sessionId,
+                                        value: preset.$2,
+                                      );
+                                      await widget.inputModel!
+                                          .updateTrackpadSpeed();
+                                      setState(() {});
+                                    },
+                                  ),
+                                );
+                              }),
+                            ],
+                          ),
+                        ),
                       if (_touchMode && _virtualMouseMode.showVirtualMouse)
                         Padding(
                           // Indent "Virtual mouse size"
