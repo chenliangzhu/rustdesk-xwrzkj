@@ -2324,8 +2324,11 @@ async fn key_exchange(conn: &mut Stream, key: &str, log_on_success: bool) -> Res
     let Some(rs_pk) = rs_pk else {
         bail!("Handshake failed: invalid public key from rendezvous server");
     };
-    match timeout(READ_TIMEOUT, conn.next()).await? {
-        Some(Ok(bytes)) => {
+    // Open-source rustdesk-server (hbbs) waits for client PunchHoleRequest first and never sends
+    // a server-first KeyExchange greeting. Probe briefly (180ms) and treat timeout as Ok(false)
+    // instead of propagating Err(Elapsed) after 18s READ_TIMEOUT.
+    match timeout(180, conn.next()).await {
+        Ok(Some(Ok(bytes))) => {
             if let Ok(msg_in) = RendezvousMessage::parse_from_bytes(&bytes) {
                 match msg_in.union {
                     Some(rendezvous_message::Union::KeyExchange(ex)) => {
