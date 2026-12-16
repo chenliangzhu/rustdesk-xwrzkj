@@ -294,16 +294,10 @@ Future<void> ensureXwrzAliyunServerConfig({bool force = false}) async {
       await bind.mainSetOption(key: 'key', value: _kXwrzAliyunPubKey);
     }
 
-    // Auto-clear stop-service left behind by Windows service uninstall, and
-    // switch to persistent TCP rendezvous if a Clash/TUN VPN (198.18.0.0/15) is active.
+    // Auto-clear stop-service left behind by Windows service uninstall.
     final stopped = (await bind.mainGetOption(key: 'stop-service')).trim();
     if (stopped == 'Y') {
       await bind.mainSetOption(key: 'stop-service', value: '');
-    }
-    final localIp = (await bind.mainGetOption(key: 'local-ip-addr')).trim();
-    final disableUdp = (await bind.mainGetOption(key: 'disable-udp')).trim();
-    if (localIp.startsWith('198.18.') && disableUdp != 'Y') {
-      await bind.mainSetOption(key: 'disable-udp', value: 'Y');
     }
   } catch (_) {}
 }
