@@ -1519,7 +1519,30 @@ pub fn copy_raw_cmd(src_raw: &str, _raw: &str, _path: &str) -> ResultType<String
     return Ok(main_raw);
 }
 
+fn is_same_install_dir(src_exe: &str, target_dir: &str) -> bool {
+    let norm = |s: &str| {
+        s.trim_start_matches(r"\\?\")
+            .trim_end_matches(['\\', '/'])
+            .replace('/', "\\")
+            .to_lowercase()
+    };
+    Path::new(src_exe)
+        .parent()
+        .and_then(|p| p.to_str())
+        .map(|p| norm(p) == norm(target_dir))
+        .unwrap_or(false)
+}
+
 pub fn copy_exe_cmd(src_exe: &str, exe: &str, path: &str) -> ResultType<String> {
+    if is_same_install_dir(src_exe, path) {
+        return Ok(format!(
+            "
+        copy /Y \"{ORIGIN_PROCESS_EXE}\" \"{path}\\{broker_exe}\"
+        ",
+            ORIGIN_PROCESS_EXE = win_topmost_window::ORIGIN_PROCESS_EXE,
+            broker_exe = win_topmost_window::INJECTED_PROCESS_EXE,
+        ));
+    }
     let main_exe = copy_raw_cmd(src_exe, exe, path)?;
     Ok(format!(
         "
@@ -1920,14 +1943,21 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
 
     let mut uninstall_cert_cmd = "".to_string();
     let mut uninstall_printer_cmd = "".to_string();
+    let mut running_from_install_dir = false;
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_path) = exe.to_str() {
+            running_from_install_dir = !kill_self && is_same_install_dir(exe_path, &path);
             uninstall_cert_cmd = format!("\"{}\" --uninstall-cert", exe_path);
             if uninstall_printer {
                 uninstall_printer_cmd = format!("\"{}\" --uninstall-remote-printer", &exe_path);
             }
         }
     }
+    let remove_dir_cmd = if running_from_install_dir {
+        String::new()
+    } else {
+        format!("if exist \"{path}\" rd /s /q \"{path}\"")
+    };
     Ok(format!(
         "
     {before_uninstall}
@@ -1935,7 +1965,7 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
     {uninstall_cert_cmd}
     reg delete {subkey} /f
     {uninstall_amyuni_idd}
-    if exist \"{path}\" rd /s /q \"{path}\"
+    {remove_dir_cmd}
     if exist \"{start_menu}\" rd /s /q \"{start_menu}\"
     if exist \"%PUBLIC%\\Desktop\\{app_name}.lnk\" del /f /q \"%PUBLIC%\\Desktop\\{app_name}.lnk\"
     if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\"
@@ -3457,10 +3487,35 @@ fn get_install_service_commands(path: &str, exe: &str) -> ResultType<InstallComm
     let (tray_shortcut_commands, tray_shortcut_file) =
         staged_tray_shortcut_commands(&app_name, exe, shortcut_icon_location.as_deref())?;
     let filter = format!(" /FI \"PID ne {}\"", get_current_pid());
+    let sync_bundle_cmds = if let Ok(cur_exe) = std::env::current_exe() {
+        let has_data = cur_exe
+            .parent()
+            .map(|p| p.join("data").join("app.so").exists())
+            .unwrap_or(false);
+        if let Some(cur_str) = cur_exe.to_str() {
+            if has_data
+                && !is_same_install_dir(cur_str, path)
+                && validate_install_value(cur_str).is_ok()
+            {
+                format!(
+                    "sc stop {app_name}\r\ntaskkill /F /IM {app_name}.exe{filter}\r\n{}\r\n{}\r\nif exist \"{path}\\meta.toml\" del /F /Q \"{path}\\meta.toml\"",
+                    copy_exe_cmd(cur_str, exe, path)?,
+                    rename_exe_cmd(cur_str, path)?,
+                )
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
     let script = format!(
         "
 chcp 65001
 taskkill /F /IM {app_name}.exe{filter}
+{sync_bundle_cmds}
 {tray_shortcut_commands}
 copy /Y \"%RUSTDESK_OUTPUT_DIR%\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\\"
 {import_config}
@@ -3713,7 +3768,11 @@ taskkill /F /IM {app_name}.exe{filter}
         f: Box::new(move || {
             let is_root = is_root();
             if tray_sessions.is_empty() {
-                log::info!("No tray process found.");
+                if !is_root && Config::get_option("stop-service") != "Y" {
+                    allow_err!(run_exe_direct(&exe, vec!["--tray"], false));
+                } else {
+                    log::info!("No tray process found.");
+                }
             } else {
                 log::info!(
                     "Try to restore the tray process..., sessions: {:?}",
@@ -3742,7 +3801,12 @@ taskkill /F /IM {app_name}.exe{filter}
                 }
             }
             if main_window_sessions.is_empty() {
-                log::info!("No main window process found.");
+                if !is_root {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    allow_err!(run_exe_direct(&exe, vec![], false));
+                } else {
+                    log::info!("No main window process found.");
+                }
             } else {
                 log::info!("Try to restore the main window process...");
                 std::thread::sleep(std::time::Duration::from_millis(2000));
@@ -4145,18 +4209,26 @@ sc start {app_name}
 }
 
 fn run_after_run_cmds(silent: bool) {
-    let (_, _, _, exe) = get_install_info();
+    let (_, path, _, exe) = get_install_info();
+    if Config::get_option("stop-service") != "Y" {
+        let mut tray_cmd = std::process::Command::new(&exe);
+        tray_cmd.arg("--tray");
+        if !path.is_empty() {
+            tray_cmd.current_dir(&path);
+        }
+        allow_err!(tray_cmd.spawn());
+    }
     if !silent {
         log::debug!("Spawn new window");
-        allow_err!(std::process::Command::new("cmd")
-            .args(&["/c", "timeout", "/t", "2", "&", &format!("{exe}")])
-            .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
-            .spawn());
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        let mut ui_cmd = std::process::Command::new(&exe);
+        if !path.is_empty() {
+            ui_cmd.current_dir(&path);
+        }
+        allow_err!(ui_cmd.spawn());
+    } else {
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
-    if Config::get_option("stop-service") != "Y" {
-        allow_err!(std::process::Command::new(&exe).arg("--tray").spawn());
-    }
-    std::thread::sleep(std::time::Duration::from_millis(300));
 }
 
 #[inline]

@@ -35,8 +35,14 @@ pub(super) fn shortcut_bytes(
     let _com = initialize_shell_com()?;
     let link: Shell::IShellLinkW =
         unsafe { Com::CoCreateInstance(&Shell::ShellLink, None, Com::CLSCTX_INPROC_SERVER) }?;
-    let target_path = wide_string(target_path);
-    unsafe { link.SetPath(PCWSTR(target_path.as_ptr())) }?;
+    let target_path_w = wide_string(target_path);
+    unsafe { link.SetPath(PCWSTR(target_path_w.as_ptr())) }?;
+    if let Some(work_dir) = Path::new(target_path).parent().and_then(|p| p.to_str()) {
+        if !work_dir.is_empty() {
+            let work_dir_w = wide_string(work_dir);
+            unsafe { link.SetWorkingDirectory(PCWSTR(work_dir_w.as_ptr())) }?;
+        }
+    }
     if let Some(arguments) = arguments {
         let arguments = wide_string(arguments);
         unsafe { link.SetArguments(PCWSTR(arguments.as_ptr())) }?;

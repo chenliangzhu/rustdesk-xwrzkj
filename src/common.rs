@@ -902,8 +902,11 @@ pub fn run_me<T: AsRef<std::ffi::OsStr>>(args: Vec<T>) -> std::io::Result<std::p
             return std::process::Command::new(appimage_cmd).args(&args).spawn();
         }
     }
-    let cmd = std::env::current_exe()?;
-    let mut cmd = std::process::Command::new(cmd);
+    let cmd_path = std::env::current_exe()?;
+    let mut cmd = std::process::Command::new(&cmd_path);
+    if let Some(dir) = cmd_path.parent() {
+        cmd.current_dir(dir);
+    }
     #[cfg(windows)]
     let mut force_foreground = false;
     #[cfg(windows)]

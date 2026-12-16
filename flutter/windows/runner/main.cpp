@@ -24,6 +24,15 @@ const wchar_t* getWindowClassName();
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command)
 {
+  wchar_t module_path[MAX_PATH] = {0};
+  DWORD module_len = ::GetModuleFileNameW(nullptr, module_path, MAX_PATH);
+  if (module_len > 0 && module_len < MAX_PATH) {
+    std::wstring exe_dir(module_path, module_len);
+    auto slash = exe_dir.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) {
+      ::SetCurrentDirectoryW(exe_dir.substr(0, slash).c_str());
+    }
+  }
   if (auto result = service_control::HandleCommand(command_line)) {
     return static_cast<int>(*result);
   }

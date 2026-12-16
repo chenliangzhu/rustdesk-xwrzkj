@@ -619,6 +619,13 @@ pub fn is_installed_lower_version() -> bool {
     return false;
     #[cfg(windows)]
     {
+        let (_, path, _, _) = crate::platform::windows::get_install_info();
+        if !path.is_empty()
+            && !crate::platform::is_cur_exe_the_installed()
+            && !std::path::Path::new(&path).join("data").join("app.so").exists()
+        {
+            return true;
+        }
         let b = crate::platform::windows::get_reg("BuildDate");
         return crate::BUILD_DATE.cmp(&b).is_gt();
     }
