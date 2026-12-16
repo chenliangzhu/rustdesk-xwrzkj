@@ -111,6 +111,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         child: XwrzAccountSyncCard(compact: true),
       ),
       if (!isOutgoingOnly) buildWorkstationPassCard(context, t),
+      if (isWindows && !bind.isDisableSettings())
+        const Padding(
+          padding: EdgeInsets.fromLTRB(20, 2, 20, 8),
+          child: _XwrzRemotePrinterCard(),
+        ),
       if (isOutgoingOnly) buildTip(context, t),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -1140,4 +1145,162 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
       onCancel: close,
     );
   });
+}
+
+class _XwrzRemotePrinterCard extends StatefulWidget {
+  const _XwrzRemotePrinterCard({Key? key}) : super(key: key);
+
+  @override
+  State<_XwrzRemotePrinterCard> createState() => _XwrzRemotePrinterCardState();
+}
+
+class _XwrzRemotePrinterCardState extends State<_XwrzRemotePrinterCard> {
+  bool _installed = false;
+  bool _installing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshStatus();
+    platformFFI.registerEventHandler(
+      'install-printer-res',
+      'xwrz-home-printer-res',
+      (evt) async {
+        final ok = (evt['success'] as bool?) ?? false;
+        if (ok) {
+          await bind.mainSetOption(key: kOptionEnableRemotePrinter, value: 'Y');
+        } else {
+          final msg = (evt['msg'] ?? '').toString();
+          if (msg.isNotEmpty) {
+            showToast('安装提示: $msg');
+          }
+        }
+        if (mounted) {
+          setState(() {
+            _installing = false;
+          });
+          _refreshStatus();
+        }
+      },
+      replace: true,
+    );
+  }
+
+  @override
+  void dispose() {
+    platformFFI.unregisterEventHandler(
+        'install-printer-res', 'xwrz-home-printer-res');
+    super.dispose();
+  }
+
+  void _refreshStatus() {
+    if (!isWindows) return;
+    final ok = bind.mainGetCommonSync(key: 'is-printer-installed') == 'true';
+    if (mounted) {
+      setState(() {
+        _installed = ok;
+      });
+    }
+  }
+
+  Future<void> _installPrinter() async {
+    if (_installing) return;
+    setState(() {
+      _installing = true;
+    });
+    await bind.mainSetOption(key: kOptionEnableRemotePrinter, value: 'Y');
+    await bind.mainSetCommon(key: 'install-printer', value: '');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = XwrzTokens.of(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => DesktopSettingPage.switch2page(SettingsTabKey.printer),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: t.surfaceCard,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: t.borderHairline, width: 1),
+          boxShadow: t.cardShadow,
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: _installed ? t.signalReadyBg : t.accentSoftBg,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Icon(
+                Icons.print_rounded,
+                size: 17,
+                color: _installed ? t.signalReadyFg : t.accentText,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _installed ? '远程跨机打印已就绪' : '远程跨机打印',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: t.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    _installed
+                        ? '打印选 RustDesk Printer · 点此配出纸'
+                        : '被控端启用虚拟打印 · 主控点此选打印机',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: _installed ? t.signalReadyFg : t.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (!_installed) ...[
+              const SizedBox(width: 6),
+              SizedBox(
+                height: 28,
+                child: TextButton(
+                  onPressed: _installing ? null : _installPrinter,
+                  style: TextButton.styleFrom(
+                    backgroundColor: t.accentSoftBg,
+                    foregroundColor: t.accentText,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: Size.zero,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  child: Text(
+                    _installing ? '启用中' : '一键启用',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ] else
+              Icon(Icons.chevron_right_rounded,
+                  size: 18, color: t.textTertiary),
+          ],
+        ),
+      ),
+    );
+  }
 }

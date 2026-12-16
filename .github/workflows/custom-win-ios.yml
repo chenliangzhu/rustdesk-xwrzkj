@@ -175,6 +175,19 @@ jobs:
           Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
           Move-Item -Force .\usbmmidd_v2 ./rustdesk
 
+          # Bundle signed RustDesk v4 virtual printer driver & XPS adapter DLL for cross-PC remote printing
+          Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/rustdesk_printer_driver_v4-1.4.zip -OutFile rustdesk_printer_driver_v4-1.4.zip
+          Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/printer_driver_adapter.zip -OutFile printer_driver_adapter.zip
+          $sumDrv = (Get-FileHash -Path rustdesk_printer_driver_v4-1.4.zip -Algorithm SHA256).Hash.ToLower()
+          $sumAdp = (Get-FileHash -Path printer_driver_adapter.zip -Algorithm SHA256).Hash.ToLower()
+          if ($sumDrv -ne 'c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5') { throw "Printer driver SHA256 mismatch: $sumDrv" }
+          if ($sumAdp -ne 'e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781') { throw "Printer adapter SHA256 mismatch: $sumAdp" }
+          Expand-Archive rustdesk_printer_driver_v4-1.4.zip -DestinationPath .
+          New-Item -ItemType Directory -Force -Path ./rustdesk/drivers | Out-Null
+          Move-Item -Force .\rustdesk_printer_driver_v4-1.4 ./rustdesk/drivers/RustDeskPrinterDriver
+          Expand-Archive printer_driver_adapter.zip -DestinationPath .
+          Move-Item -Force .\printer_driver_adapter.dll ./rustdesk
+
       - name: Download WindowInjection.dll
         uses: actions/download-artifact@v4
         with:

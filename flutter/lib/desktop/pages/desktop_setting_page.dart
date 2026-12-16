@@ -2553,9 +2553,8 @@ class __PrinterState extends State<_Printer> {
       children.add(tipOsNotSupported());
     } else {
       children.addAll([
-        if (!installed) tipClientNotInstalled(),
-        if (installed && !isPrinterInstalled) tipPrinterNotInstalled(),
-        if (installed && isPrinterInstalled) tipReady()
+        if (!isPrinterInstalled) tipPrinterNotInstalled(),
+        if (isPrinterInstalled) tipReady()
       ]);
     }
     return _Card(title: 'Outgoing Print Jobs', children: children);
