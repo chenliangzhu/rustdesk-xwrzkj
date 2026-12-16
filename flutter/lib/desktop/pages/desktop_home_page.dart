@@ -1258,8 +1258,8 @@ class _XwrzRemotePrinterCardState extends State<_XwrzRemotePrinterCard> {
                   ),
                   Text(
                     _installed
-                        ? '打印选 RustDesk Printer · 点此配出纸'
-                        : '被控端启用虚拟打印 · 主控点此选打印机',
+                        ? '打印选 RustDesk Printer · 对方电脑出纸'
+                        : '启用后打印可在对方电脑出纸（双向）',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(

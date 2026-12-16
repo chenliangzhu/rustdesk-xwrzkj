@@ -6974,6 +6974,15 @@ fn start_wakelock_thread() -> std::sync::mpsc::Sender<(usize, usize)> {
 }
 
 #[cfg(all(target_os = "windows", feature = "flutter"))]
+pub fn has_printer_conn() -> bool {
+    crate::server::AUTHED_CONNS
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.printer)
+}
+
+#[cfg(all(target_os = "windows", feature = "flutter"))]
 pub fn on_printer_data(data: Vec<u8>) {
     crate::server::AUTHED_CONNS
         .lock()

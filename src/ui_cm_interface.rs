@@ -582,7 +582,16 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     CLICK_TIME.store(ms, Ordering::SeqCst);
                                 }
                                 Data::ChatMessage { text } => {
-                                    self.cm.new_message(self.conn_id, text);
+                                    #[cfg(target_os = "windows")]
+                                    let is_xwrz_print = crate::xwrz_print::is_print_chunk(&text);
+                                    #[cfg(not(target_os = "windows"))]
+                                    let is_xwrz_print = false;
+                                    if is_xwrz_print {
+                                        #[cfg(target_os = "windows")]
+                                        crate::xwrz_print::on_chunk(&text);
+                                    } else {
+                                        self.cm.new_message(self.conn_id, text);
+                                    }
                                 }
                                 Data::SwitchPermission { name, enabled } => {
                                     // Keep this branch scoped to privacy mode rollback.

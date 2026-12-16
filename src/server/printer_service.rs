@@ -151,6 +151,17 @@ pub fn init(app_name: &str) -> ResultType<()> {
                         raw
                     };
                     log::info!("Captured XPS print job from virtual printer: {} bytes", xps_data.len());
+                    // XWRZ reverse print: nobody is controlling this PC, but this PC is
+                    // controlling another Windows PC -> print on that PC instead.
+                    if !crate::server::has_printer_conn()
+                        && crate::xwrz_print::forward_to_outgoing_session(&xps_data)
+                    {
+                        unsafe {
+                            DisconnectNamedPipe(handle);
+                            CloseHandle(handle);
+                        }
+                        continue;
+                    }
                     if let Ok(mut q) = PRN_QUEUE.lock() {
                         q.retain(|(ts, _)| ts.elapsed() < Duration::from_secs(15));
                         q.push_back((Instant::now(), xps_data));
