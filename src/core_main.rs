@@ -116,6 +116,8 @@ pub fn core_main() -> Option<CoreMainAction> {
         // main window minimizes to the system tray instead of looking like the app exited.
         #[cfg(target_os = "windows")]
         let should_check_start_tray = true;
+        #[cfg(all(target_os = "windows", feature = "flutter"))]
+        crate::xwrz_print::start_ui_watcher();
         if should_check_start_tray && !crate::check_process("--tray", true) {
             #[cfg(target_os = "linux")]
             hbb_common::allow_err!(crate::platform::check_autostart_config());

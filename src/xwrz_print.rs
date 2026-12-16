@@ -145,6 +145,101 @@ pub fn on_chunk(text: &str) {
     }
 }
 
+/// Installed (service) mode: the XPS pipe listener lives in the SYSTEM `--server` process,
+/// while outgoing remote sessions live in the user's UI process. Hand the job over through a
+/// drop folder under ProgramData; the UI process watcher picks it up and forwards it.
+fn drop_dir() -> std::path::PathBuf {
+    let base = std::env::var("PROGRAMDATA").unwrap_or_else(|_| r"C:\ProgramData".to_owned());
+    std::path::Path::new(&base).join("XwrzPrint")
+}
+
+const HANDOFF_TTL: Duration = Duration::from_secs(60);
+
+fn is_fresh(path: &std::path::Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|age| age < HANDOFF_TTL)
+        .unwrap_or(false)
+}
+
+pub fn handoff_to_ui_process(data: &[u8]) -> bool {
+    let dir = drop_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            if !is_fresh(&e.path()) {
+                std::fs::remove_file(e.path()).ok();
+            }
+        }
+    }
+    let name = format!(
+        "job_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or_default()
+    );
+    let tmp = dir.join(format!("{name}.tmp"));
+    let dst = dir.join(format!("{name}.xps"));
+    if std::fs::write(&tmp, data).is_err() || std::fs::rename(&tmp, &dst).is_err() {
+        std::fs::remove_file(&tmp).ok();
+        return false;
+    }
+    log::info!(
+        "XWRZ reverse print: handed {} bytes to UI process via {:?}",
+        data.len(),
+        dst
+    );
+    true
+}
+
+/// Started once in the main UI process.
+#[cfg(feature = "flutter")]
+pub fn start_ui_watcher() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut done: std::collections::HashSet<String> = Default::default();
+        loop {
+            std::thread::sleep(Duration::from_millis(700));
+            let Ok(rd) = std::fs::read_dir(drop_dir()) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let path = e.path();
+                if path.extension().and_then(|x| x.to_str()) != Some("xps") {
+                    continue;
+                }
+                let key = path.to_string_lossy().to_string();
+                if done.contains(&key) || !is_fresh(&path) {
+                    continue;
+                }
+                done.insert(key);
+                match std::fs::read(&path) {
+                    Ok(data) => {
+                        if !forward_to_outgoing_session(&data) {
+                            log::warn!(
+                                "XWRZ reverse print: no outgoing Windows remote session, job dropped"
+                            );
+                        }
+                    }
+                    Err(err) => log::error!("XWRZ reverse print: read {:?} failed: {}", path, err),
+                }
+                std::fs::remove_file(&path).ok();
+            }
+            if done.len() > 1000 {
+                done.clear();
+            }
+        }
+    });
+}
+
 fn print_locally(data: Vec<u8>) {
     use hbb_common::config::LocalConfig;
     let action = LocalConfig::get_option("printer-incomming-job-action");
