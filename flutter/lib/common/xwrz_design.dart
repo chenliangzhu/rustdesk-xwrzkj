@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -305,6 +306,7 @@ Future<void> ensureXwrzAliyunServerConfig({bool force = false}) async {
 class _XwrzRelayStatusPillState extends State<XwrzRelayStatusPill> {
   Timer? _timer;
   int _statusNum = 1;
+  int _iosTick = 0;
 
   @override
   void initState() {
@@ -318,11 +320,28 @@ class _XwrzRelayStatusPillState extends State<XwrzRelayStatusPill> {
     await _poll();
   }
 
-  Future<void> _poll() async {
+  Future<void> _poll({bool forceProbe = false}) async {
     try {
-      final raw = await bind.mainGetConnectStatus();
-      final map = jsonDecode(raw) as Map<String, dynamic>;
-      final numVal = (map['status_num'] as int?) ?? 0;
+      int numVal;
+      if (isIOS) {
+        final tick = _iosTick++;
+        if (!forceProbe && tick % 5 != 0) return;
+        try {
+          final sock = await Socket.connect(
+            _kXwrzAliyunServer,
+            21116,
+            timeout: const Duration(seconds: 3),
+          );
+          sock.destroy();
+          numVal = 1;
+        } catch (_) {
+          numVal = -1;
+        }
+      } else {
+        final raw = await bind.mainGetConnectStatus();
+        final map = jsonDecode(raw) as Map<String, dynamic>;
+        numVal = (map['status_num'] as int?) ?? 0;
+      }
       if (mounted && numVal != _statusNum) {
         setState(() {
           _statusNum = numVal;
@@ -414,7 +433,7 @@ class _XwrzRelayStatusPillState extends State<XwrzRelayStatusPill> {
         onTap: () async {
           if (_statusNum <= 0) {
             await ensureXwrzAliyunServerConfig(force: true);
-            await _poll();
+            await _poll(forceProbe: true);
           }
           widget.onTap?.call();
         },
