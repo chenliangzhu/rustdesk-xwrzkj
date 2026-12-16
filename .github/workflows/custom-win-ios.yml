@@ -90,6 +90,9 @@ jobs:
           FORCE_ALWAYS_RELAY: ${{ inputs.force_always_relay && 'Y' || 'N' }}
         run: python custom/customize_client.py
 
+      - name: Stamp XWRZ build number
+        run: python -c "import pathlib;p=pathlib.Path('flutter/lib/common/xwrz_design.dart');p.write_text(p.read_text(encoding='utf-8').replace('XWRZ_BUILD_PLACEHOLDER','${{ github.run_number }}'),encoding='utf-8')"
+
       - name: Install LLVM and Clang
         uses: KyleMayes/install-llvm-action@v2
         with:
@@ -233,6 +236,9 @@ jobs:
           IOS_BUNDLE_ID: ${{ inputs.ios_bundle_id }}
           FORCE_ALWAYS_RELAY: ${{ inputs.force_always_relay && 'Y' || 'N' }}
         run: python3 custom/customize_client.py
+
+      - name: Stamp XWRZ build number
+        run: python3 -c "import pathlib;p=pathlib.Path('flutter/lib/common/xwrz_design.dart');p.write_text(p.read_text(encoding='utf-8').replace('XWRZ_BUILD_PLACEHOLDER','${{ github.run_number }}'),encoding='utf-8')"
 
       - name: Install Flutter
         uses: subosito/flutter-action@v2

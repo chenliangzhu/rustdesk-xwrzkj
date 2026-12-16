@@ -74,8 +74,19 @@ fn make_tray() -> hbb_common::ResultType<()> {
     } else {
         None
     };
-    let open_i = MenuItem::new(translate("Open".to_owned()), true, None);
-    if let Some(quit_i) = &quit_i {
+    let open_i = MenuItem::new("打开星网远控", true, None);
+    // XWRZ: portable (no system service) mode gets a real "Exit" item, because the
+    // tray is now always shown and closing the main window only hides it.
+    #[cfg(windows)]
+    let portable_mode = !(crate::platform::is_self_service_running()
+        && crate::platform::is_cur_exe_the_installed());
+    #[cfg(not(windows))]
+    let portable_mode = false;
+    let quit_i = if portable_mode { None } else { quit_i };
+    let exit_i = MenuItem::new("退出星网远控", true, None);
+    if portable_mode {
+        tray_menu.append_items(&[&open_i, &exit_i]).ok();
+    } else if let Some(quit_i) = &quit_i {
         tray_menu.append_items(&[&open_i, quit_i]).ok();
     } else {
         tray_menu.append_items(&[&open_i]).ok();
@@ -188,6 +199,19 @@ fn make_tray() -> hbb_common::ResultType<()> {
         }
 
         if let Ok(event) = menu_channel.try_recv() {
+            if portable_mode && event.id == exit_i.id() {
+                #[cfg(windows)]
+                {
+                    let _ = _tray_icon
+                        .lock()
+                        .unwrap()
+                        .as_mut()
+                        .map(|t| t.set_visible(false));
+                    quit_portable_processes();
+                }
+                *control_flow = ControlFlow::Exit;
+                std::process::exit(0);
+            }
             if let Some(quit_i) = &quit_i {
                 if event.id == quit_i.id() {
                     /* failed in windows, seems no permission to check system process
@@ -260,6 +284,30 @@ fn make_tray() -> hbb_common::ResultType<()> {
             }
         }
     });
+}
+
+/// Kill every other process of the current executable in this session (main UI, --cm, ...).
+#[cfg(windows)]
+fn quit_portable_processes() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(name) = exe.file_name().and_then(|n| n.to_str()).map(|s| s.to_owned()) else {
+        return;
+    };
+    let me = std::process::id();
+    let _ = std::process::Command::new("taskkill")
+        .args([
+            "/F",
+            "/IM",
+            &name,
+            "/FI",
+            &format!("PID ne {}", me),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
 }
 
 #[cfg(windows)]

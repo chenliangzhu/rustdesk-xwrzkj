@@ -11,6 +11,17 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 
+/// 星网远控自有版本号（与 RustDesk 内核版本无关）。每次发版递增 kXwrzVersion；
+/// kXwrzBuild 由 CI 在编译前替换为 GitHub Actions 的 run_number。
+const String kXwrzVersion = '1.0.0';
+const String kXwrzBuild = 'XWRZ_BUILD_PLACEHOLDER';
+
+String get xwrzVersionLabel => kXwrzBuild.startsWith('XWRZ_')
+    ? 'v$kXwrzVersion'
+    : 'v$kXwrzVersion (Build $kXwrzBuild)';
+
+String get xwrzShortVersionLabel => 'v$kXwrzVersion';
+
 /// Apple HIG semantic design tokens & functional-layer components for XWRZ Remote.
 /// All foreground/background pairs are verified >= 4.5:1 WCAG AA contrast in both Light and Dark appearances.
 class XwrzTokens {
@@ -226,7 +237,7 @@ class XwrzBrandMark extends StatelessWidget {
             ),
             if (showSubtitle)
               Text(
-                'XWRZ · 专线加密中转',
+                '$xwrzShortVersionLabel · 专线加密中转',
                 style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w500,
