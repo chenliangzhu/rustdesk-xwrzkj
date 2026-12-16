@@ -77,7 +77,7 @@ pub fn forward_to_outgoing_session(data: &[u8]) -> bool {
         "XWRZ reverse print: forwarding {} bytes in {} chunks to peer {}",
         data.len(),
         chunks.len(),
-        session.lc.read().unwrap().id.clone()
+        session.lc.read().unwrap().get_id().to_owned()
     );
     for c in chunks {
         session.send_chat(c);
