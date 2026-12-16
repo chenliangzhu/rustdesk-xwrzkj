@@ -154,9 +154,11 @@ pub fn init(app_name: &str) -> ResultType<()> {
                     // XWRZ reverse print: nobody is controlling this PC, but this PC is
                     // controlling another Windows PC -> print on that PC instead.
                     if !crate::server::has_printer_conn()
-                        && (crate::xwrz_print::forward_to_outgoing_session(&xps_data)
-                            || (crate::is_server()
-                                && crate::xwrz_print::handoff_to_ui_process(&xps_data)))
+                        && (if crate::is_server() {
+                            crate::xwrz_print::handoff_to_ui_process(&xps_data)
+                        } else {
+                            crate::xwrz_print::route_job(&xps_data)
+                        })
                     {
                         unsafe {
                             DisconnectNamedPipe(handle);

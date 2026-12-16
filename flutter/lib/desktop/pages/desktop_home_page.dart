@@ -116,6 +116,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           padding: EdgeInsets.fromLTRB(20, 2, 20, 8),
           child: _XwrzRemotePrinterCard(),
         ),
+      if (isWindows && !bind.isDisableSettings())
+        const Padding(
+          padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+          child: _XwrzCloudPrintCard(),
+        ),
       if (isOutgoingOnly) buildTip(context, t),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -1298,6 +1303,224 @@ class _XwrzRemotePrinterCardState extends State<_XwrzRemotePrinterCard> {
             ] else
               Icon(Icons.chevron_right_rounded,
                   size: 18, color: t.textTertiary),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+const String _kOptCloudPrintTarget = 'xwrz-cloud-print-target';
+const String _kOptCloudPrintTargetName = 'xwrz-cloud-print-target-name';
+const String _kOptCloudPrintReceive = 'xwrz-cloud-print-receive';
+const String _kOptCloudPrintLast = 'xwrz-cloud-print-last';
+
+/// Cloud print: print to another PC logged in to the same XWRZ account, no remote session needed.
+class _XwrzCloudPrintCard extends StatefulWidget {
+  const _XwrzCloudPrintCard({Key? key}) : super(key: key);
+
+  @override
+  State<_XwrzCloudPrintCard> createState() => _XwrzCloudPrintCardState();
+}
+
+class _XwrzCloudPrintCardState extends State<_XwrzCloudPrintCard> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  String get _target => bind.mainGetLocalOption(key: _kOptCloudPrintTarget);
+  String get _targetName =>
+      bind.mainGetLocalOption(key: _kOptCloudPrintTargetName);
+
+  String _lastStatusText() {
+    final raw = bind.mainGetLocalOption(key: _kOptCloudPrintLast);
+    final parts = raw.split('|');
+    if (parts.length < 3) return '';
+    final time = parts[0];
+    if (parts[1] == 'ok') return '$time 已发送成功';
+    final err = parts.length > 3 ? parts.sublist(3).join('|') : '';
+    return '$time 发送失败：$err';
+  }
+
+  Future<void> _openPicker() async {
+    if (!gFFI.userModel.isLogin) {
+      showToast('请先登录星网账号（两台电脑登录同一个账号）');
+      return;
+    }
+    final myId = (await bind.mainGetMyId()).replaceAll(' ', '');
+    final peers = gFFI.groupModel.peers
+        .where((p) => p.id.replaceAll(' ', '') != myId)
+        .toList();
+    var selected = _target;
+    var receive = bind.mainGetLocalOption(key: _kOptCloudPrintReceive) != 'N';
+    if (!mounted) return;
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) {
+        Widget item(String id, String title, String sub) => RadioListTile<String>(
+              dense: true,
+              value: id,
+              groupValue: selected,
+              onChanged: (v) => setLocal(() => selected = v ?? ''),
+              title: Text(title, style: const TextStyle(fontSize: 13.5)),
+              subtitle: sub.isEmpty
+                  ? null
+                  : Text(sub, style: const TextStyle(fontSize: 11.5)),
+            );
+        return AlertDialog(
+          title: const Text('云打印：打印到哪台电脑'),
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '在本机打印时选择 RustDesk Printer，打印内容会经星网服务器发送到下面选中的电脑并自动出纸，不需要打开远程。对方电脑需登录同一个星网账号并保持星网远控运行。',
+                  style: TextStyle(fontSize: 12, height: 1.4),
+                ),
+                const SizedBox(height: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 260),
+                  child: SingleChildScrollView(
+                    child: Column(children: [
+                      item('', '不使用云打印', ''),
+                      ...peers.map((p) {
+                        final name = p.alias.isNotEmpty
+                            ? p.alias
+                            : (p.hostname.isNotEmpty ? p.hostname : p.id);
+                        return item(p.id.replaceAll(' ', ''), name,
+                            '设备 ID ${formatGroupedId(p.id)}${p.online ? ' · 在线' : ''}');
+                      }),
+                    ]),
+                  ),
+                ),
+                if (peers.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 4),
+                    child: Text('设备列表为空：请在另一台电脑上登录同一个星网账号',
+                        style: TextStyle(fontSize: 11.5, color: Colors.orange)),
+                  ),
+                const Divider(),
+                CheckboxListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  value: receive,
+                  onChanged: (v) => setLocal(() => receive = v ?? true),
+                  title: const Text('本机接收其他电脑发来的云打印',
+                      style: TextStyle(fontSize: 13)),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('取消')),
+            ElevatedButton(
+              onPressed: () async {
+                String name = '';
+                for (final p in peers) {
+                  if (p.id.replaceAll(' ', '') == selected) {
+                    name = p.alias.isNotEmpty ? p.alias : p.hostname;
+                  }
+                }
+                await bind.mainSetLocalOption(
+                    key: _kOptCloudPrintTarget, value: selected);
+                await bind.mainSetLocalOption(
+                    key: _kOptCloudPrintTargetName, value: name);
+                await bind.mainSetLocalOption(
+                    key: _kOptCloudPrintReceive, value: receive ? '' : 'N');
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                if (mounted) setState(() {});
+              },
+              child: const Text('保存'),
+            ),
+          ],
+        );
+      }),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = XwrzTokens.of(context);
+    final loggedIn = gFFI.userModel.isLogin;
+    final target = _target;
+    final hasTarget = loggedIn && target.isNotEmpty;
+    final name = _targetName.isNotEmpty ? _targetName : formatGroupedId(target);
+    final last = hasTarget ? _lastStatusText() : '';
+    final sub = !loggedIn
+        ? '登录星网账号后可用，无需远程即可打印'
+        : (hasTarget ? '打印到：$name' : '未设置打印目标，点此选择');
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: _openPicker,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: t.surfaceCard,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: t.borderHairline, width: 1),
+          boxShadow: t.cardShadow,
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: hasTarget ? t.signalReadyBg : t.accentSoftBg,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Icon(Icons.cloud_upload_rounded,
+                  size: 17, color: hasTarget ? t.signalReadyFg : t.accentText),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('云打印（无需远程）',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: t.textPrimary)),
+                  Text(sub,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color:
+                              hasTarget ? t.signalReadyFg : t.textSecondary)),
+                  if (last.isNotEmpty)
+                    Text(last,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 10.5,
+                            color: last.contains('失败')
+                                ? t.signalErrorFg
+                                : t.textTertiary)),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded, size: 18, color: t.textTertiary),
           ],
         ),
       ),

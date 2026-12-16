@@ -118,6 +118,8 @@ pub fn core_main() -> Option<CoreMainAction> {
         let should_check_start_tray = true;
         #[cfg(all(target_os = "windows", feature = "flutter"))]
         crate::xwrz_print::start_ui_watcher();
+        #[cfg(target_os = "windows")]
+        crate::xwrz_print::start_cloud_receiver();
         if should_check_start_tray && !crate::check_process("--tray", true) {
             #[cfg(target_os = "linux")]
             hbb_common::allow_err!(crate::platform::check_autostart_config());

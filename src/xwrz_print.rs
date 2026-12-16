@@ -263,9 +263,9 @@ pub fn start_ui_watcher() {
                 done.insert(key);
                 match std::fs::read(&path) {
                     Ok(data) => {
-                        if !forward_to_outgoing_session(&data) {
+                        if !route_job(&data) {
                             log::warn!(
-                                "XWRZ reverse print: no outgoing Windows remote session, job dropped"
+                                "XWRZ reverse print: no remote session and no cloud print target, job dropped"
                             );
                         }
                     }
@@ -278,6 +278,156 @@ pub fn start_ui_watcher() {
             }
         }
     });
+}
+
+// ---------------------------------------------------------------------------
+// Cloud print (no remote session needed): both PCs log in to the same XWRZ account.
+// The printing PC uploads the job to the XWRZ API server for a chosen target device;
+// the target PC polls the server and prints. Jobs are deleted right after delivery.
+// ---------------------------------------------------------------------------
+
+pub const OPT_CLOUD_TARGET: &str = "xwrz-cloud-print-target";
+pub const OPT_CLOUD_RECEIVE: &str = "xwrz-cloud-print-receive";
+pub const OPT_CLOUD_LAST: &str = "xwrz-cloud-print-last";
+
+fn api_post(path: &str, body: serde_json::Value) -> hbb_common::ResultType<serde_json::Value> {
+    let token = hbb_common::config::LocalConfig::get_option("access_token");
+    if token.is_empty() {
+        hbb_common::bail!("not logged in");
+    }
+    let url = format!("{}{}", crate::ui_interface::get_api_server(), path);
+    let resp = crate::common::post_request_sync(
+        url,
+        body.to_string(),
+        &format!("Authorization: Bearer {}", token),
+    )?;
+    Ok(serde_json::from_str(&resp)?)
+}
+
+fn set_last_status(text: String) {
+    hbb_common::config::LocalConfig::set_option(OPT_CLOUD_LAST.to_owned(), text);
+}
+
+/// Printing side: upload the job to the configured cloud target device.
+pub fn cloud_submit(data: &[u8]) -> bool {
+    use hbb_common::config::LocalConfig;
+    let target = LocalConfig::get_option(OPT_CLOUD_TARGET).replace(' ', "");
+    if target.is_empty() {
+        return false;
+    }
+    let body = serde_json::json!({
+        "target_id": target,
+        "source_id": crate::ui_interface::get_id(),
+        "source_name": crate::common::hostname(),
+        "data": STANDARD.encode(data),
+    });
+    let now = chrono_like_now();
+    match api_post("/api/xwrz/print/submit", body) {
+        Ok(v) if v.get("job_id").is_some() => {
+            log::info!(
+                "XWRZ cloud print: submitted {} bytes to device {}",
+                data.len(),
+                target
+            );
+            set_last_status(format!("{now}|ok|{target}|"));
+            true
+        }
+        Ok(v) => {
+            let err = v
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or("unknown error")
+                .to_owned();
+            log::error!("XWRZ cloud print: submit rejected: {}", err);
+            set_last_status(format!("{now}|err|{target}|{err}"));
+            false
+        }
+        Err(e) => {
+            log::error!("XWRZ cloud print: submit failed: {}", e);
+            set_last_status(format!("{now}|err|{target}|{e}"));
+            false
+        }
+    }
+}
+
+fn chrono_like_now() -> String {
+    // HH:MM:SS local-ish time without extra deps.
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+        + 8 * 3600;
+    format!(
+        "{:02}:{:02}:{:02}",
+        (secs / 3600) % 24,
+        (secs / 60) % 60,
+        secs % 60
+    )
+}
+
+/// Receiving side: poll the API server for jobs addressed to this device.
+/// Started in both the main UI process and the tray process; the server hands each job out
+/// exactly once, so running more than one poller never prints twice.
+pub fn start_cloud_receiver() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        use hbb_common::config::LocalConfig;
+        let mut my_id = String::new();
+        loop {
+            std::thread::sleep(Duration::from_secs(3));
+            if LocalConfig::get_option(OPT_CLOUD_RECEIVE) == "N"
+                || LocalConfig::get_option("access_token").is_empty()
+            {
+                continue;
+            }
+            if my_id.is_empty() {
+                my_id = crate::ui_interface::get_id().replace(' ', "");
+                if my_id.is_empty() {
+                    continue;
+                }
+            }
+            match api_post("/api/xwrz/print/poll", serde_json::json!({ "id": my_id })) {
+                Ok(v) => {
+                    let Some(job) = v.get("job").filter(|j| !j.is_null()) else {
+                        continue;
+                    };
+                    let from = job
+                        .get("source_name")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("")
+                        .to_owned();
+                    match job
+                        .get("data")
+                        .and_then(|d| d.as_str())
+                        .map(|d| STANDARD.decode(d))
+                    {
+                        Some(Ok(bytes)) => {
+                            log::info!(
+                                "XWRZ cloud print: received {} bytes from {}",
+                                bytes.len(),
+                                from
+                            );
+                            print_locally(bytes);
+                        }
+                        _ => log::error!("XWRZ cloud print: bad job payload"),
+                    }
+                }
+                Err(_) => {
+                    std::thread::sleep(Duration::from_secs(7));
+                }
+            }
+        }
+    });
+}
+
+/// Route a captured job from a user-session process: active remote session first,
+/// then the cloud print target.
+#[cfg(feature = "flutter")]
+pub fn route_job(data: &[u8]) -> bool {
+    forward_to_outgoing_session(data) || cloud_submit(data)
 }
 
 fn print_locally(data: Vec<u8>) {
