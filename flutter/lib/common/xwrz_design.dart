@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
@@ -11,7 +11,9 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 
-/// 鏄熺綉杩滄帶鑷湁鐗堟湰鍙凤紙涓?RustDesk 鍐呮牳鐗堟湰鏃犲叧锛夈€傛瘡娆″彂鐗堥€掑 kXwrzVersion锛?/// kXwrzBuild 鐢?CI 鍦ㄧ紪璇戝墠鏇挎崲涓?GitHub Actions 鐨?run_number銆?const String kXwrzVersion = '1.1.0';
+/// 星网远控自有版本号（与 RustDesk 内核版本无关）。每次发版递增 kXwrzVersion；
+/// kXwrzBuild 由 CI 在编译前替换为 GitHub Actions 的 run_number。
+const String kXwrzVersion = '1.1.0';
 const String kXwrzBuild = 'XWRZ_BUILD_PLACEHOLDER';
 
 String get xwrzVersionLabel => kXwrzBuild.startsWith('XWRZ_')
@@ -37,7 +39,7 @@ class XwrzTokens {
     );
   }
 
-  // Grouped surfaces (Content layer 鈥?always opaque, never blurred)
+  // Grouped surfaces (Content layer — always opaque, never blurred)
   Color get bgCanvas =>
       isDark ? const Color(0xFF0B0F17) : const Color(0xFFF3F6FB);
   Color get surfaceCard =>
@@ -224,7 +226,7 @@ class XwrzBrandMark extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              '鏄熺綉杩滄帶',
+              '星网远控',
               style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w700,
@@ -235,7 +237,7 @@ class XwrzBrandMark extends StatelessWidget {
             ),
             if (showSubtitle)
               Text(
-                '$xwrzShortVersionLabel 路 涓撶嚎鍔犲瘑涓浆',
+                '$xwrzShortVersionLabel · 专线加密中转',
                 style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w500,
@@ -386,19 +388,19 @@ class _XwrzRelayStatusPillState extends State<XwrzRelayStatusPill> {
       bg = t.signalReadyBg;
       border = t.signalReadyBorder;
       icon = Icons.verified_rounded;
-      label = widget.compact ? '闃块噷浜戝凡灏辩华' : '闃块噷浜戜笓绾挎湇鍔″凡灏辩华';
+      label = widget.compact ? '阿里云已就绪' : '阿里云专线服务已就绪';
     } else if (_statusNum == 0) {
       fg = t.signalWarnFg;
       bg = t.signalWarnBg;
       border = t.signalWarnBorder;
       icon = Icons.sync_rounded;
-      label = widget.compact ? '姝ｅ湪杩炴帴涓撶嚎' : '姝ｅ湪杩炴帴闃块噷浜戜笓绾?..';
+      label = widget.compact ? '正在连接专线' : '正在连接阿里云专线...';
     } else {
       fg = t.signalErrorFg;
       bg = t.signalErrorBg;
       border = t.signalErrorBorder;
       icon = Icons.error_outline_rounded;
-      label = widget.compact ? '鏈嶅姟鏈繛鎺? : '涓撶嚎鏈嶅姟鏈繛鎺?路 鐐瑰嚮妫€鏌?;
+      label = widget.compact ? '服务未连接' : '专线服务未连接 · 点击检查';
     }
 
     final pill = Container(
@@ -503,7 +505,7 @@ class XwrzAccountSyncCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '鐧诲綍 / 娉ㄥ唽鏄熺綉璐﹀彿',
+                        '登录 / 注册星网账号',
                         style: TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w700,
@@ -511,7 +513,7 @@ class XwrzAccountSyncCard extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        '鑷姩鍚屾鍚嶄笅鐢佃剳鑷虫墜鏈虹璁惧鍒楄〃',
+                        '自动同步名下电脑至手机端设备列表',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -573,7 +575,7 @@ class XwrzAccountSyncCard extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      '浜戠璁惧鍒楄〃宸插悓姝?路 鐐瑰嚮鏌ョ湅',
+                      '云端设备列表已同步 · 点击查看',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -588,16 +590,16 @@ class XwrzAccountSyncCard extends StatelessWidget {
             ),
             IconButton(
               visualDensity: VisualDensity.compact,
-              tooltip: '鍒锋柊璁惧鍒楄〃',
+              tooltip: '刷新设备列表',
               onPressed: () {
                 gFFI.userModel.refreshCurrentUser();
-                showToast('姝ｅ湪鍚屾浜戠璁惧鍒楄〃...');
+                showToast('正在同步云端设备列表...');
               },
               icon: Icon(Icons.sync_rounded, size: 17, color: t.textSecondary),
             ),
             IconButton(
               visualDensity: VisualDensity.compact,
-              tooltip: '閫€鍑鸿处鍙?,
+              tooltip: '退出账号',
               onPressed: () => gFFI.userModel.logOut(),
               icon:
                   Icon(Icons.logout_rounded, size: 17, color: t.textSecondary),
