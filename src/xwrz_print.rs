@@ -37,6 +37,15 @@ struct PendingJob {
     bytes: usize,
 }
 
+fn fmt_id(id: &str) -> String {
+    let chars: Vec<char> = id.chars().collect();
+    chars
+        .chunks(3)
+        .map(|c| c.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[inline]
 pub fn is_print_chunk(text: &str) -> bool {
     text.starts_with(PREFIX)
@@ -64,24 +73,55 @@ fn encode_chunks(data: &[u8]) -> Vec<String> {
 /// Returns true if the job was sent to a peer.
 #[cfg(feature = "flutter")]
 pub fn forward_to_outgoing_session(data: &[u8]) -> bool {
-    let sessions = crate::flutter::sessions::get_sessions();
-    let target = sessions.into_iter().find(|s| {
-        s.is_default()
-            && s.peer_platform() == hbb_common::whoami::Platform::Windows.to_string()
+    use crate::ui_session_interface::InvokeUiSession;
+    let is_target = |s: &crate::flutter::FlutterSession| {
+        s.is_default() && s.peer_platform() == hbb_common::whoami::Platform::Windows.to_string()
+    };
+    // Prefer the remote window the user is currently looking at.
+    let current = crate::flutter::sessions::get_session_by_session_id(
+        &crate::flutter::get_cur_session_id(),
+    )
+    .filter(|s| is_target(s));
+    let target = current.or_else(|| {
+        crate::flutter::sessions::get_sessions()
+            .into_iter()
+            .find(|s| is_target(s))
     });
     let Some(session) = target else {
         return false;
+    };
+    let (peer_id, peer_name) = {
+        let lc = session.lc.read().unwrap();
+        (
+            lc.get_id().to_owned(),
+            lc.peer_info
+                .as_ref()
+                .map(|p| p.hostname.clone())
+                .unwrap_or_default(),
+        )
     };
     let chunks = encode_chunks(data);
     log::info!(
         "XWRZ reverse print: forwarding {} bytes in {} chunks to peer {}",
         data.len(),
         chunks.len(),
-        session.lc.read().unwrap().get_id().to_owned()
+        peer_id
     );
     for c in chunks {
         session.send_chat(c);
     }
+    let shown = if peer_name.is_empty() {
+        fmt_id(&peer_id)
+    } else {
+        format!("{}（{}）", peer_name, fmt_id(&peer_id))
+    };
+    session.ui_handler.msgbox(
+        "custom-nook-nocancel-hasclose",
+        "远程打印已发送",
+        &format!("打印任务已发送到 {}，将从这台电脑的打印机出纸。", shown),
+        "",
+        false,
+    );
     true
 }
 
