@@ -728,11 +728,77 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               showGestureHelp: _showGestureHelp);
         }),
         if (showCursorPaint) CursorPaint(widget.id),
+        if (_showEdit) _buildImeComposingPreview(),
         if (gFFI.ffiModel.touchMode)
           FloatingMouse(
             ffi: gFFI,
           ),
       ]);
+
+  // XWRZ: the soft-keyboard TextField is 0x0, so IME composing text (e.g. Chinese pinyin
+  // before a candidate is chosen) was invisible. Show it in a pill right above the keyboard.
+  Widget _buildImeComposingPreview() {
+    return Positioned(
+      left: 12,
+      right: 12,
+      bottom: 10,
+      child: IgnorePointer(
+        child: ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _textController,
+          builder: (context, value, _) {
+            String composing = '';
+            if (value.isComposingRangeValid) {
+              composing = value.composing.textInside(value.text);
+            }
+            if (composing.trim().isEmpty) {
+              return const SizedBox.shrink();
+            }
+            return Center(
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+                decoration: BoxDecoration(
+                  color: const Color(0xE6141B26),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0x33FFFFFF)),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x40000000),
+                      blurRadius: 12,
+                      offset: Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.keyboard_alt_outlined,
+                        size: 16, color: Color(0xFF93C5FD)),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        composing,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.5,
+                          decoration: TextDecoration.underline,
+                          decorationColor: Color(0xFF60A5FA),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
 
   Widget getBodyForMobile() {
     return Container(
