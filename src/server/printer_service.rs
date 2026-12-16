@@ -1,147 +1,185 @@
 use super::service::{EmptyExtraFieldService, GenericService, Service};
-use hbb_common::{bail, dlopen::symbor::Library, log, ResultType};
+use hbb_common::{log, ResultType};
 use std::{
-    sync::{Arc, Mutex},
+    collections::VecDeque,
+    ffi::c_void,
+    ptr::null_mut,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const NAME: &'static str = "remote-printer";
 
-const LIB_NAME_PRINTER_DRIVER_ADAPTER: &str = "printer_driver_adapter";
-
-// Return 0 if success, otherwise return error code.
-pub type Init = fn(tag_name: *const i8) -> i32;
-pub type Uninit = fn();
-// dur_mills: Get the file generated in the last `dur_mills` milliseconds.
-// data: The raw prn data, xps format.
-// data_len: The length of the raw prn data.
-pub type GetPrnData = fn(dur_mills: u32, data: *mut *mut i8, data_len: *mut u32);
-// Free the prn data allocated by GetPrnData().
-pub type FreePrnData = fn(data: *mut i8);
-
-macro_rules! make_lib_wrapper {
-    ($($field:ident : $tp:ty),+) => {
-        struct LibWrapper {
-            _lib: Option<Library>,
-            $($field: Option<$tp>),+
-        }
-
-        impl LibWrapper {
-            fn new() -> Self {
-                let lib_name = match get_lib_name() {
-                    Ok(name) => name,
-                    Err(e) => {
-                        log::warn!("Failed to get lib name, {}", e);
-                        return Self {
-                            _lib: None,
-                            $( $field: None ),+
-                        };
-                    }
-                };
-                let lib = match Library::open(&lib_name) {
-                    Ok(lib) => Some(lib),
-                    Err(e) => {
-                        log::warn!("Failed to load library {}, {}", &lib_name, e);
-                        None
-                    }
-                };
-
-                $(let $field = if let Some(lib) = &lib {
-                    match unsafe { lib.symbol::<$tp>(stringify!($field)) } {
-                        Ok(m) => {
-                            Some(*m)
-                        },
-                        Err(e) => {
-                            log::warn!("Failed to load func {}, {}", stringify!($field), e);
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };)+
-
-                Self {
-                    _lib: lib,
-                    $( $field ),+
-                }
-            }
-        }
-
-        impl Default for LibWrapper {
-            fn default() -> Self {
-                Self::new()
-            }
-        }
-    }
-}
-
-make_lib_wrapper!(
-    init: Init,
-    uninit: Uninit,
-    get_prn_data: GetPrnData,
-    free_prn_data: FreePrnData
-);
+static PIPE_STARTED: AtomicBool = AtomicBool::new(false);
 
 lazy_static::lazy_static! {
-    static ref LIB_WRAPPER: Arc<Mutex<LibWrapper>> = Default::default();
+    static ref PRN_QUEUE: Mutex<VecDeque<(Instant, Vec<u8>)>> = Mutex::new(VecDeque::new());
 }
 
-fn get_lib_name() -> ResultType<String> {
-    let exe_file = std::env::current_exe()?;
-    if let Some(cur_dir) = exe_file.parent() {
-        let dll_name = format!("{}.dll", LIB_NAME_PRINTER_DRIVER_ADAPTER);
-        let full_path = cur_dir.join(dll_name);
-        if !full_path.exists() {
-            bail!("{} not found", full_path.to_string_lossy().as_ref());
-        } else {
-            Ok(full_path.to_string_lossy().into_owned())
-        }
-    } else {
-        bail!(
-            "Invalid exe parent for {}",
-            exe_file.to_string_lossy().as_ref()
-        );
-    }
+#[repr(C)]
+struct SecurityAttributes {
+    n_length: u32,
+    lp_security_descriptor: *mut c_void,
+    b_inherit_handle: i32,
 }
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateNamedPipeW(
+        lpName: *const u16,
+        dwOpenMode: u32,
+        dwPipeMode: u32,
+        nMaxInstances: u32,
+        nOutBufferSize: u32,
+        nInBufferSize: u32,
+        nDefaultTimeOut: u32,
+        lpSecurityAttributes: *mut SecurityAttributes,
+    ) -> isize;
+    fn ConnectNamedPipe(hNamedPipe: isize, lpOverlapped: *mut c_void) -> i32;
+    fn DisconnectNamedPipe(hNamedPipe: isize) -> i32;
+    fn ReadFile(
+        hFile: isize,
+        lpBuffer: *mut u8,
+        nNumberOfBytesToRead: u32,
+        lpNumberOfBytesRead: *mut u32,
+        lpOverlapped: *mut c_void,
+    ) -> i32;
+    fn CloseHandle(hObject: isize) -> i32;
+    fn GetLastError() -> u32;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn InitializeSecurityDescriptor(pSecurityDescriptor: *mut u8, dwRevision: u32) -> i32;
+    fn SetSecurityDescriptorDacl(
+        pSecurityDescriptor: *mut u8,
+        bDaclPresent: i32,
+        pDacl: *mut c_void,
+        bDaclDefaulted: i32,
+    ) -> i32;
+}
+
+const INVALID_HANDLE_VALUE: isize = -1;
+const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
+const PIPE_TYPE_BYTE_WAIT: u32 = 0x0000_0000;
+const ERROR_PIPE_CONNECTED: u32 = 535;
+const XPS_ZIP_MAGIC: [u8; 4] = [0x50, 0x4B, 0x03, 0x04];
+
+/// Native open-source Named Pipe listener for `RustDeskPrinterDriverRenderFilter.dll`.
+/// Listens on `\\.\pipe\rdpdr\query-raw\<app_name>_<pid>` with a permissive NULL-DACL
+/// security descriptor so Windows `PrintFilterPipelineSvc.exe` (`LOCAL SERVICE`) can stream
+/// XPS print jobs directly in both portable and installed service modes.
 pub fn init(app_name: &str) -> ResultType<()> {
-    let lib_wrapper = LIB_WRAPPER.lock().unwrap();
-    let Some(fn_init) = lib_wrapper.init.as_ref() else {
-        bail!("Failed to load func init");
-    };
-
-    let tag_name = std::ffi::CString::new(app_name)?;
-    let ret = fn_init(tag_name.as_ptr());
-    if ret != 0 {
-        bail!("Failed to init printer driver");
+    if PIPE_STARTED.swap(true, Ordering::SeqCst) {
+        return Ok(());
     }
+    let pipe_path = format!(r"\\.\pipe\rdpdr\query-raw\{}_{}", app_name, std::process::id());
+    let pipe_wide: Vec<u16> = pipe_path.encode_utf16().chain(std::iter::once(0)).collect();
+    log::info!("Starting native XPS remote printer listener on {}", pipe_path);
+
+    thread::spawn(move || {
+        let mut sd_buf = [0u64; 8];
+        let sd_ptr = sd_buf.as_mut_ptr() as *mut u8;
+        unsafe {
+            InitializeSecurityDescriptor(sd_ptr, 1);
+            SetSecurityDescriptorDacl(sd_ptr, 1, null_mut(), 0);
+        }
+
+        loop {
+            if !PIPE_STARTED.load(Ordering::SeqCst) {
+                break;
+            }
+            let mut sa = SecurityAttributes {
+                n_length: std::mem::size_of::<SecurityAttributes>() as u32,
+                lp_security_descriptor: sd_ptr as *mut c_void,
+                b_inherit_handle: 0,
+            };
+            let handle = unsafe {
+                CreateNamedPipeW(
+                    pipe_wide.as_ptr(),
+                    PIPE_ACCESS_DUPLEX,
+                    PIPE_TYPE_BYTE_WAIT,
+                    16,
+                    65536,
+                    65536,
+                    0,
+                    &mut sa,
+                )
+            };
+            if handle == INVALID_HANDLE_VALUE {
+                let err = unsafe { GetLastError() };
+                log::error!("CreateNamedPipeW failed for remote printer: os error {}", err);
+                thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+
+            let connected = unsafe {
+                ConnectNamedPipe(handle, null_mut()) != 0
+                    || GetLastError() == ERROR_PIPE_CONNECTED
+            };
+            if connected {
+                let mut raw = Vec::with_capacity(65536);
+                let mut chunk = [0u8; 65536];
+                let mut read_bytes: u32 = 0;
+                loop {
+                    let ok = unsafe {
+                        ReadFile(
+                            handle,
+                            chunk.as_mut_ptr(),
+                            chunk.len() as u32,
+                            &mut read_bytes,
+                            null_mut(),
+                        )
+                    };
+                    if ok == 0 || read_bytes == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..read_bytes as usize]);
+                }
+                if raw.len() > 4 {
+                    let scan_len = raw.len().min(64);
+                    let xps_data = if let Some(offset) = raw[..scan_len]
+                        .windows(4)
+                        .position(|w| w == XPS_ZIP_MAGIC)
+                    {
+                        raw[offset..].to_vec()
+                    } else {
+                        raw
+                    };
+                    log::info!("Captured XPS print job from virtual printer: {} bytes", xps_data.len());
+                    if let Ok(mut q) = PRN_QUEUE.lock() {
+                        q.retain(|(ts, _)| ts.elapsed() < Duration::from_secs(15));
+                        q.push_back((Instant::now(), xps_data));
+                    }
+                }
+            }
+            unsafe {
+                DisconnectNamedPipe(handle);
+                CloseHandle(handle);
+            }
+        }
+    });
+
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn uninit() {
-    let lib_wrapper = LIB_WRAPPER.lock().unwrap();
-    if let Some(fn_uninit) = lib_wrapper.uninit.as_ref() {
-        fn_uninit();
-    }
+    PIPE_STARTED.store(false, Ordering::SeqCst);
 }
 
-fn get_prn_data(dur_mills: u32) -> ResultType<Vec<u8>> {
-    let lib_wrapper = LIB_WRAPPER.lock().unwrap();
-    if let Some(fn_get_prn_data) = lib_wrapper.get_prn_data.as_ref() {
-        let mut data = std::ptr::null_mut();
-        let mut data_len = 0u32;
-        fn_get_prn_data(dur_mills, &mut data, &mut data_len);
-        if data.is_null() || data_len == 0 {
-            return Ok(Vec::new());
+fn pop_prn_data() -> Option<Vec<u8>> {
+    let mut q = PRN_QUEUE.lock().ok()?;
+    while let Some((ts, data)) = q.pop_front() {
+        if ts.elapsed() < Duration::from_secs(15) {
+            return Some(data);
         }
-        let bytes =
-            Vec::from(unsafe { std::slice::from_raw_parts(data as *const u8, data_len as usize) });
-        lib_wrapper.free_prn_data.map(|f| f(data));
-        Ok(bytes)
-    } else {
-        bail!("Failed to load func get_prn_file");
     }
+    None
 }
 
 pub fn new(name: String) -> GenericService {
@@ -152,12 +190,13 @@ pub fn new(name: String) -> GenericService {
 
 fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
     while sp.ok() {
-        let bytes = get_prn_data(1000)?;
-        if !bytes.is_empty() {
-            log::info!("Got prn data, data len: {}", bytes.len());
-            crate::server::on_printer_data(bytes);
+        while let Some(bytes) = pop_prn_data() {
+            if !bytes.is_empty() {
+                log::info!("Forwarding remote XPS print job, len: {}", bytes.len());
+                crate::server::on_printer_data(bytes);
+            }
         }
-        thread::sleep(Duration::from_millis(300));
+        thread::sleep(Duration::from_millis(200));
     }
     Ok(())
 }

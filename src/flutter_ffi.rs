@@ -2876,9 +2876,30 @@ pub fn main_set_common(_key: String, _value: String) {
             let (success, msg) = match remote_printer::install_update_printer(&get_app_name()) {
                 Ok(_) => (true, "".to_owned()),
                 Err(e) => {
-                    let err = e.to_string();
-                    log::error!("Failed to install/update rd printer: {}", &err);
-                    (false, err)
+                    let mut elevated_ok = false;
+                    if let Ok(exe) = std::env::current_exe() {
+                        if let Ok(true) = crate::platform::windows::run_uac(
+                            &exe.to_string_lossy(),
+                            "--install-remote-printer",
+                        ) {
+                            for _ in 0..24 {
+                                std::thread::sleep(std::time::Duration::from_millis(500));
+                                if remote_printer::is_rd_printer_installed(&get_app_name())
+                                    .unwrap_or(false)
+                                {
+                                    elevated_ok = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if elevated_ok {
+                        (true, "".to_owned())
+                    } else {
+                        let err = e.to_string();
+                        log::error!("Failed to install/update rd printer: {}", &err);
+                        (false, err)
+                    }
                 }
             };
             if success {
