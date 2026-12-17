@@ -321,14 +321,29 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _handleIOSSoftKeyboardInput(String newValue) {
+    // Strip any active IME composing range (e.g. uncommitted Chinese Pinyin,
+    // including the very first letter where composingLength == 1 == newStr.length)
+    // so uncommitted Pinyin never leaks into the remote PC input box.
+    final editingValue = _textController.value;
+    var committedValue = newValue;
+    if (editingValue.isComposingRangeValid &&
+        !editingValue.composing.isCollapsed) {
+      final start = editingValue.composing.start.clamp(0, newValue.length);
+      final end = editingValue.composing.end.clamp(start, newValue.length);
+      committedValue = newValue.replaceRange(start, end, '');
+    }
+
     var oldValue = _value;
-    _value = newValue;
-    var i = newValue.length - 1;
-    for (; i >= 0 && newValue[i] != '1'; --i) {}
+    if (committedValue == oldValue) {
+      return;
+    }
+    _value = committedValue;
+    var i = committedValue.length - 1;
+    for (; i >= 0 && committedValue[i] != '1'; --i) {}
     var j = oldValue.length - 1;
     for (; j >= 0 && oldValue[j] != '1'; --j) {}
     if (i < j) j = i;
-    var subNewValue = newValue.substring(j + 1);
+    var subNewValue = committedValue.substring(j + 1);
     var subOldValue = oldValue.substring(j + 1);
 
     // get common prefix of subNewValue and subOldValue
@@ -345,25 +360,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       newStr = subNewValue.substring(common);
     }
 
-    // Set the value to the old value and early return if is still composing. (1 && 2)
-    // 1. The composing range is valid
-    // 2. The new string is shorter than the composing range.
-    if (_textController.value.isComposingRangeValid) {
-      final composingLength = _textController.value.composing.end -
-          _textController.value.composing.start;
-      if (composingLength > newStr.length) {
-        _value = oldValue;
-        return;
-      }
-    }
-
     // Delete the different part in the old value.
     for (i = 0; i < subOldValue.length - common; ++i) {
       inputModel.inputKey('VK_BACK');
     }
 
+    if (newStr.isEmpty) {
+      return;
+    }
+
     // Input the new string.
-    if (newStr.length > 1) {
+    final hasModifier =
+        inputModel.ctrl || inputModel.alt || inputModel.command;
+    if (newStr.length > 1 ||
+        (!hasModifier && newStr.codeUnitAt(0) > 0x7F)) {
       bind.sessionInputString(sessionId: sessionId, value: newStr);
     } else {
       inputChar(newStr);
