@@ -193,7 +193,7 @@ fn drop_dir() -> std::path::PathBuf {
     std::path::Path::new(&base).join("XwrzPrint")
 }
 
-const HANDOFF_TTL: Duration = Duration::from_secs(60);
+const HANDOFF_TTL: Duration = Duration::from_secs(600);
 
 fn is_fresh(path: &std::path::Path) -> bool {
     std::fs::metadata(path)
@@ -204,11 +204,27 @@ fn is_fresh(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+fn ensure_drop_dir_writable(dir: &std::path::Path) {
+    static ACL_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ACL_SET.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if let Some(d) = dir.to_str() {
+        let _ = std::process::Command::new("icacls")
+            .args([d, "/grant", "*S-1-5-32-545:(OI)(CI)M"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+}
+
 pub fn handoff_to_ui_process(data: &[u8]) -> bool {
     let dir = drop_dir();
     if std::fs::create_dir_all(&dir).is_err() {
         return false;
     }
+    ensure_drop_dir_writable(&dir);
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
             if !is_fresh(&e.path()) {
@@ -230,14 +246,27 @@ pub fn handoff_to_ui_process(data: &[u8]) -> bool {
         return false;
     }
     log::info!(
-        "XWRZ reverse print: handed {} bytes to UI process via {:?}",
+        "XWRZ reverse print: handed {} bytes to UI/tray process via {:?}",
         data.len(),
         dst
     );
     true
 }
 
-/// Started once in the main UI process.
+fn claim_job_file(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let claimed = path.with_extension(format!("claimed_{}", std::process::id()));
+    if std::fs::rename(path, &claimed).is_ok() {
+        Some(claimed)
+    } else if !claimed.exists() {
+        // Fallback if ACL didn't permit rename on a legacy directory.
+        Some(path.to_path_buf())
+    } else {
+        None
+    }
+}
+
+/// Started once in the main UI process (claims drop-folder jobs immediately so active
+/// remote sessions take priority over cloud print).
 #[cfg(feature = "flutter")]
 pub fn start_ui_watcher() {
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -247,7 +276,7 @@ pub fn start_ui_watcher() {
     std::thread::spawn(|| {
         let mut done: std::collections::HashSet<String> = Default::default();
         loop {
-            std::thread::sleep(Duration::from_millis(700));
+            std::thread::sleep(Duration::from_millis(500));
             let Ok(rd) = std::fs::read_dir(drop_dir()) else {
                 continue;
             };
@@ -260,8 +289,11 @@ pub fn start_ui_watcher() {
                 if done.contains(&key) || !is_fresh(&path) {
                     continue;
                 }
+                let Some(work_path) = claim_job_file(&path) else {
+                    continue;
+                };
                 done.insert(key);
-                match std::fs::read(&path) {
+                match std::fs::read(&work_path) {
                     Ok(data) => {
                         if !route_job(&data) {
                             log::warn!(
@@ -269,9 +301,64 @@ pub fn start_ui_watcher() {
                             );
                         }
                     }
-                    Err(err) => log::error!("XWRZ reverse print: read {:?} failed: {}", path, err),
+                    Err(err) => log::error!("XWRZ reverse print: read {:?} failed: {}", work_path, err),
                 }
-                std::fs::remove_file(&path).ok();
+                std::fs::remove_file(&work_path).ok();
+            }
+            if done.len() > 1000 {
+                done.clear();
+            }
+        }
+    });
+}
+
+/// Started once in the `--tray` process so cloud printing still uploads immediately even when
+/// the main window has been closed to the system tray. Waits 1.8s before claiming so an open
+/// main UI window (with potential active remote sessions) always gets first pick.
+pub fn start_tray_watcher() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut done: std::collections::HashSet<String> = Default::default();
+        loop {
+            std::thread::sleep(Duration::from_millis(1000));
+            let Ok(rd) = std::fs::read_dir(drop_dir()) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let path = e.path();
+                if path.extension().and_then(|x| x.to_str()) != Some("xps") {
+                    continue;
+                }
+                let age = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .unwrap_or_default();
+                if age < Duration::from_millis(1800) || age >= HANDOFF_TTL {
+                    continue;
+                }
+                let key = path.to_string_lossy().to_string();
+                if done.contains(&key) {
+                    continue;
+                }
+                let Some(work_path) = claim_job_file(&path) else {
+                    continue;
+                };
+                done.insert(key);
+                match std::fs::read(&work_path) {
+                    Ok(data) => {
+                        if !cloud_submit(&data) {
+                            log::warn!(
+                                "XWRZ tray print watcher: cloud print not configured or failed, job dropped"
+                            );
+                        }
+                    }
+                    Err(err) => log::error!("XWRZ tray print watcher: read {:?} failed: {}", work_path, err),
+                }
+                std::fs::remove_file(&work_path).ok();
             }
             if done.len() > 1000 {
                 done.clear();

@@ -39,10 +39,12 @@ fn make_tray() -> hbb_common::ResultType<()> {
         log::info!("Another tray process is already running in this session, exit");
         return Ok(());
     }
-    // XWRZ: receive cloud print jobs even when the main window has never been opened
-    // (installed mode starts only the tray at logon).
+    // XWRZ: receive and send cloud print jobs even when the main window is closed to tray.
     #[cfg(windows)]
-    crate::xwrz_print::start_cloud_receiver();
+    {
+        crate::xwrz_print::start_cloud_receiver();
+        crate::xwrz_print::start_tray_watcher();
+    }
 
     let icon;
     #[cfg(target_os = "macos")]
