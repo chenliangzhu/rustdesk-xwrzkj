@@ -233,7 +233,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // For client side
   // When switching from other app to this app, try to sync clipboard.
   void trySyncClipboard() {
-    gFFI.invokeMethod("try_sync_clipboard");
+    if (isIOS) {
+      xwrzSyncPhoneClipboardToRemote(force: false);
+    } else {
+      gFFI.invokeMethod("try_sync_clipboard");
+    }
   }
 
   bool _shouldGateKeyboardForWayland() {
@@ -652,6 +656,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   icon: Icon(Icons.keyboard),
                                   onPressed: openKeyboard),
                               IconButton(
+                                  color: Colors.white,
+                                  tooltip: '粘贴手机剪贴板到电脑',
+                                  icon: const Icon(Icons.content_paste_rounded),
+                                  onPressed: xwrzPastePhoneClipboardToRemote),
+                              IconButton(
                                 color: Colors.white,
                                 icon: const Icon(Icons.build),
                                 onPressed: () => gFFI.dialogManager
@@ -663,6 +672,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   color: Colors.white,
                                   icon: Icon(Icons.keyboard),
                                   onPressed: openKeyboard),
+                              IconButton(
+                                  color: Colors.white,
+                                  tooltip: '粘贴手机剪贴板到电脑',
+                                  icon: const Icon(Icons.content_paste_rounded),
+                                  onPressed: xwrzPastePhoneClipboardToRemote),
                               if (bind.mainGetBuildinOption(
                                       key: kOptionHideToolbarKeyboardSettings) !=
                                   'Y')
@@ -878,13 +892,28 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   List<TTextMenu> _getMobileActionMenus() {
+    final clipMenus = <TTextMenu>[
+      if (!gFFI.ffiModel.viewOnly &&
+          gFFI.ffiModel.keyboard &&
+          gFFI.ffiModel.pi.platform != kPeerPlatformAndroid) ...[
+        TTextMenu(
+          child: const Text('粘贴手机剪贴板到电脑'),
+          onPressed: () => xwrzPastePhoneClipboardToRemote(),
+        ),
+        TTextMenu(
+          child: const Text('复制电脑选中内容到手机'),
+          onPressed: () => xwrzCopyFromRemoteToPhone(),
+        ),
+      ],
+    ];
     if (gFFI.ffiModel.pi.platform != kPeerPlatformAndroid ||
         !gFFI.ffiModel.keyboard) {
-      return [];
+      return clipMenus;
     }
     final enabled = versionCmp(gFFI.ffiModel.pi.version, '1.2.7') >= 0;
-    if (!enabled) return [];
+    if (!enabled) return clipMenus;
     return [
+      ...clipMenus,
       TTextMenu(
         child: Text(translate('Back')),
         onPressed: () => gFFI.inputModel.onMobileBack(),
@@ -1271,9 +1300,18 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
       wrap(isMac ? 'Cmd+C' : 'Ctrl+C', () {
         sendPrompt(isMac, 'VK_C');
       }),
-      wrap(isMac ? 'Cmd+V' : 'Ctrl+V', () {
+      wrap(isMac ? 'Cmd+V' : 'Ctrl+V', () async {
+        if (isIOS) {
+          final synced = await xwrzSyncPhoneClipboardToRemote(force: false);
+          if (synced != null && synced.isNotEmpty) {
+            await Future.delayed(const Duration(milliseconds: 140));
+          }
+        }
         sendPrompt(isMac, 'VK_V');
       }),
+      wrap('粘贴手机', () {
+        xwrzPastePhoneClipboardToRemote();
+      }, active: true),
       wrap(isMac ? 'Cmd+S' : 'Ctrl+S', () {
         sendPrompt(isMac, 'VK_S');
       }),
@@ -1678,6 +1716,55 @@ void sendPrompt(bool isMac, String key) {
   } else {
     gFFI.inputModel.ctrl = old;
   }
+}
+
+/// Syncs the mobile system clipboard text into the remote peer's clipboard.
+/// When [force] is false, skips sending if the mobile clipboard has not changed
+/// since the last sync so files/images copied on the PC itself are not clobbered.
+Future<String?> xwrzSyncPhoneClipboardToRemote({bool force = false}) async {
+  try {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text ?? '';
+    if (text.isEmpty) return null;
+    if (!force && text == xwrzLastObservedClipboard) {
+      return '';
+    }
+    xwrzLastObservedClipboard = text;
+    await bind.sessionInputString(
+      sessionId: gFFI.sessionId,
+      value: '\u0001XWRZ_CLIP_SYNC:$text',
+    );
+    return text;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Reads the mobile clipboard, pushes it to the remote PC's clipboard, and
+/// immediately triggers Ctrl+V / Cmd+V to paste into the focused remote input box.
+Future<void> xwrzPastePhoneClipboardToRemote() async {
+  final data = await Clipboard.getData(Clipboard.kTextPlain);
+  final text = data?.text ?? '';
+  if (text.isEmpty) {
+    showToast('手机剪贴板暂无文字内容');
+    return;
+  }
+  xwrzLastObservedClipboard = text;
+  await bind.sessionInputString(
+    sessionId: gFFI.sessionId,
+    value: '\u0001XWRZ_CLIP_SYNC:$text',
+  );
+  await Future.delayed(const Duration(milliseconds: 140));
+  final isMac = gFFI.ffiModel.pi.platform == kPeerPlatformMacOS;
+  sendPrompt(isMac, 'VK_V');
+  showToast('已粘贴到电脑');
+}
+
+/// Triggers Ctrl+C / Cmd+C on the remote PC (which pushes the copied text back
+/// to the mobile clipboard automatically).
+void xwrzCopyFromRemoteToPhone() {
+  final isMac = gFFI.ffiModel.pi.platform == kPeerPlatformMacOS;
+  sendPrompt(isMac, 'VK_C');
 }
 
 class FABLocation extends FloatingActionButtonLocation {

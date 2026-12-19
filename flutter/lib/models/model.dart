@@ -39,6 +39,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:vector_math/vector_math.dart' show Vector2;
 
 import '../common.dart';
+
+/// Tracks the last clipboard text synced between mobile and the remote peer
+/// so automatic sync never overwrites a file/image copied directly on the PC.
+String xwrzLastObservedClipboard = '';
 import '../utils/image.dart' as img;
 import '../common/widgets/dialog.dart';
 import 'input_model.dart';
@@ -358,7 +362,12 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'cursor_position') {
         await parent.target?.cursorModel.updateCursorPosition(evt, peerId);
       } else if (name == 'clipboard') {
-        Clipboard.setData(ClipboardData(text: evt['content']));
+        final content = (evt['content'] ?? '').toString();
+        xwrzLastObservedClipboard = content;
+        Clipboard.setData(ClipboardData(text: content));
+        if (isIOS && content.isNotEmpty) {
+          showToast('已同步电脑复制内容到手机');
+        }
       } else if (name == 'permission') {
         updatePermission(evt, peerId);
       } else if (name == 'chat_client_mode') {

@@ -912,6 +912,28 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn input_string(&self, value: &str) {
+        if let Some(clip_text) = value.strip_prefix("\u{1}XWRZ_CLIP_SYNC:") {
+            let allowed = {
+                let lc = self.lc.read().unwrap();
+                !lc.disable_clipboard.v && !lc.view_only.v
+            };
+            if allowed {
+                let raw = clip_text.as_bytes();
+                let compressed = hbb_common::compress::compress(raw);
+                let compress = compressed.len() < raw.len();
+                let content = if compress { compressed } else { raw.to_vec() };
+                let cb = Clipboard {
+                    compress,
+                    content: content.into(),
+                    format: ClipboardFormat::Text.into(),
+                    ..Default::default()
+                };
+                let mut msg_out = Message::new();
+                msg_out.set_clipboard(cb);
+                self.send(Data::Message(msg_out));
+            }
+            return;
+        }
         let mut key_event = KeyEvent::new();
         key_event.set_seq(value.to_owned());
         let mut msg_out = Message::new();
