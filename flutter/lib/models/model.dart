@@ -39,10 +39,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:vector_math/vector_math.dart' show Vector2;
 
 import '../common.dart';
-
-/// Tracks the last clipboard text synced between mobile and the remote peer
-/// so automatic sync never overwrites a file/image copied directly on the PC.
-String xwrzLastObservedClipboard = '';
 import '../utils/image.dart' as img;
 import '../common/widgets/dialog.dart';
 import 'input_model.dart';
@@ -53,6 +49,10 @@ import 'package:flutter_hbb/generated_bridge.dart'
     if (dart.library.html) 'package:flutter_hbb/web/bridge.dart';
 import 'package:flutter_hbb/native/custom_cursor.dart'
     if (dart.library.html) 'package:flutter_hbb/web/custom_cursor.dart';
+
+/// Tracks the last clipboard text synced between mobile and the remote peer
+/// so automatic sync never overwrites a file/image copied directly on the PC.
+String xwrzLastObservedClipboard = '';
 
 typedef HandleMsgBox = Function(Map<String, dynamic> evt, String id);
 typedef ReconnectHandle = Function(OverlayDialogManager, SessionID, bool);
