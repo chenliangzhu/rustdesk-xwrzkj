@@ -535,6 +535,7 @@ pub fn start_cloud_receiver() {
                 "id": my_id,
                 "hostname": crate::common::hostname(),
                 "supports_pdf": cfg!(windows),
+                "native_pdf_v2": cfg!(windows),
                 "printers": printers,
                 "default_printer": default_printer,
             });
@@ -657,185 +658,6 @@ fn print_xps_locally(data: Vec<u8>, requested_printer: &str) -> Result<(), Strin
 }
 
 #[cfg(windows)]
-const WIN_PDF_PRINT_PS1: &str = r#"
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-Add-Type -AssemblyName System.Drawing
-
-$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
-$null = [Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType = WindowsRuntime]
-$null = [Windows.Data.Pdf.PdfPageRenderOptions, Windows.Data.Pdf, ContentType = WindowsRuntime]
-$null = [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
-
-$asTaskOp = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.IsGenericMethod
-})[0]
-$asTaskAct = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and (-not $_.IsGenericMethod)
-})[0]
-
-function Await-Op($op, [Type]$t) {
-    $m = $asTaskOp.MakeGenericMethod($t)
-    $task = $m.Invoke($null, @($op))
-    return $task.GetAwaiter().GetResult()
-}
-function Await-Act($op) {
-    $task = $asTaskAct.Invoke($null, @($op))
-    $task.GetAwaiter().GetResult() | Out-Null
-}
-
-$pdfPath = $env:XWRZ_PDF_PATH
-if (-not (Test-Path -LiteralPath $pdfPath)) {
-    throw "未找到待打印缓存文件"
-}
-
-$sf = Await-Op ([Windows.Storage.StorageFile]::GetFileFromPathAsync($pdfPath)) ([Windows.Storage.StorageFile])
-$doc = Await-Op ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($sf)) ([Windows.Data.Pdf.PdfDocument])
-$totalPages = [int]$doc.PageCount
-if ($totalPages -le 0) {
-    throw "PDF 文档页数为 0"
-}
-
-$pStart = 1
-$pEnd = $totalPages
-if ($env:XWRZ_PAGE_START -match '^\d+$') { $pStart = [Math]::Max(1, [int]$env:XWRZ_PAGE_START) }
-if ($env:XWRZ_PAGE_END -match '^\d+$' -and [int]$env:XWRZ_PAGE_END -gt 0) {
-    $pEnd = [Math]::Min($totalPages, [int]$env:XWRZ_PAGE_END)
-}
-if ($pStart -gt $pEnd) { $pStart = 1; $pEnd = $totalPages }
-$pageIndices = @()
-for ($p = $pStart; $p -le $pEnd; $p++) { $pageIndices += ($p - 1) }
-
-$pd = New-Object System.Drawing.Printing.PrintDocument
-$pd.PrintController = New-Object System.Drawing.Printing.StandardPrintController
-if ($env:XWRZ_DOC_NAME) { $pd.DocumentName = $env:XWRZ_DOC_NAME }
-
-$reqPrn = $env:XWRZ_PRINTER
-if ($reqPrn) {
-    $pd.PrinterSettings.PrinterName = $reqPrn
-}
-if (-not $pd.PrinterSettings.IsValid) {
-    throw "目标打印机不可用或未连接: $($pd.PrinterSettings.PrinterName)"
-}
-
-$copies = 1
-if ($env:XWRZ_COPIES -match '^\d+$') {
-    $copies = [Math]::Max(1, [Math]::Min(99, [int]$env:XWRZ_COPIES))
-}
-$pd.PrinterSettings.Copies = [int16]$copies
-
-$duplexMode = $env:XWRZ_DUPLEX
-if ($pd.PrinterSettings.CanDuplex) {
-    if ($duplexMode -eq 'long') {
-        $pd.PrinterSettings.Duplex = [System.Drawing.Printing.Duplex]::Vertical
-    } elseif ($duplexMode -eq 'short') {
-        $pd.PrinterSettings.Duplex = [System.Drawing.Printing.Duplex]::Horizontal
-    } else {
-        $pd.PrinterSettings.Duplex = [System.Drawing.Printing.Duplex]::Simplex
-    }
-}
-
-$isMono = ($env:XWRZ_COLOR -eq 'mono')
-$pd.DefaultPageSettings.Color = (-not $isMono)
-
-$orient = $env:XWRZ_ORIENT
-if ($orient -eq 'landscape') {
-    $pd.DefaultPageSettings.Landscape = $true
-} elseif ($orient -eq 'portrait') {
-    $pd.DefaultPageSettings.Landscape = $false
-}
-
-$fitToPage = ($env:XWRZ_FIT -ne 'false')
-$ia = $null
-if ($isMono) {
-    $cm = New-Object System.Drawing.Imaging.ColorMatrix -ArgumentList @(
-        ,@(
-            [float[]]@(0.299, 0.299, 0.299, 0, 0),
-            [float[]]@(0.587, 0.587, 0.587, 0, 0),
-            [float[]]@(0.114, 0.114, 0.114, 0, 0),
-            [float[]]@(0,     0,     0,     1, 0),
-            [float[]]@(0,     0,     0,     0, 1)
-        )
-    )
-    $ia = New-Object System.Drawing.Imaging.ImageAttributes
-    $ia.SetColorMatrix($cm)
-}
-
-$script:cursor = 0
-
-$pd.add_QueryPageSettings({
-    param($sender, $qev)
-    if ($orient -ne 'landscape' -and $orient -ne 'portrait') {
-        $idx = $pageIndices[$script:cursor]
-        $pg = $doc.GetPage([uint32]$idx)
-        $sz = $pg.Size
-        $qev.PageSettings.Landscape = ($sz.Width -gt $sz.Height)
-        $pg.Dispose()
-    }
-})
-
-$pd.add_PrintPage({
-    param($sender, $ev)
-    $idx = $pageIndices[$script:cursor]
-    $pg = $doc.GetPage([uint32]$idx)
-    $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
-    $ro = New-Object Windows.Data.Pdf.PdfPageRenderOptions
-    $targetPxW = [uint32][Math]::Max(1800, [int]($ev.PageBounds.Width * 3.125))
-    $ro.DestinationWidth = $targetPxW
-    Await-Act ($pg.RenderToStreamAsync($ras, $ro))
-    $ras.Seek(0)
-    $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($ras)
-    $img = [System.Drawing.Image]::FromStream($netStream)
-
-    try {
-        $ev.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-        $ev.Graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-        $box = if ($fitToPage) { $ev.MarginBounds } else { $ev.PageBounds }
-        if ($box.Width -lt 100 -or $box.Height -lt 100) { $box = $ev.PageBounds }
-        # Use printable area bounds so content is never clipped at hardware margins
-        $pa = $ev.PageSettings.PrintableArea
-        if ($fitToPage -and $pa.Width -gt 100 -and $pa.Height -gt 100) {
-            $box = New-Object System.Drawing.Rectangle(
-                [int][Math]::Ceiling($pa.X),
-                [int][Math]::Ceiling($pa.Y),
-                [int][Math]::Floor($pa.Width),
-                [int][Math]::Floor($pa.Height)
-            )
-        }
-        $scale = [Math]::Min($box.Width / [double]$img.Width, $box.Height / [double]$img.Height)
-        if (-not $fitToPage) {
-            $scale = [Math]::Min(1.0, $scale)
-        }
-        $dw = [int][Math]::Round($img.Width * $scale)
-        $dh = [int][Math]::Round($img.Height * $scale)
-        $dx = [int]($box.X + ($box.Width - $dw) / 2.0)
-        $dy = [int]($box.Y + ($box.Height - $dh) / 2.0)
-        $destRect = New-Object System.Drawing.Rectangle($dx, $dy, $dw, $dh)
-        if ($ia -ne $null) {
-            $ev.Graphics.DrawImage($img, $destRect, 0, 0, $img.Width, $img.Height, [System.Drawing.GraphicsUnit]::Pixel, $ia)
-        } else {
-            $ev.Graphics.DrawImage($img, $destRect)
-        }
-    } finally {
-        $img.Dispose()
-        $netStream.Dispose()
-        $ras.Dispose()
-        $pg.Dispose()
-    }
-
-    $script:cursor += 1
-    $ev.HasMorePages = ($script:cursor -lt $pageIndices.Count)
-})
-
-try {
-    $pd.Print()
-} finally {
-    $pd.Dispose()
-    if ($ia -ne $null) { $ia.Dispose() }
-}
-"#;
-
-#[cfg(windows)]
 fn print_pdf_locally(
     data: &[u8],
     requested_printer: &str,
@@ -843,8 +665,6 @@ fn print_pdf_locally(
     options: &serde_json::Value,
 ) -> Result<(), String> {
     use hbb_common::config::LocalConfig;
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     if LocalConfig::get_option("printer-incomming-job-action") == "dismiss" {
         return Err("目标电脑已在设置中关闭打印接收".to_owned());
@@ -854,102 +674,92 @@ fn print_pdf_locally(
         return Err("目标电脑未检测到可用物理打印机，请检查打印机电源或驱动".to_owned());
     };
 
-    let tmp_dir = std::env::temp_dir().join("XwrzMobilePrint");
-    let _ = std::fs::create_dir_all(&tmp_dir);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or_default();
-    let pdf_path = tmp_dir.join(format!("job_{}_{}.pdf", stamp, std::process::id()));
-    let ps1_path = tmp_dir.join("xwrz_pdf_runner_v2.ps1");
-
-    std::fs::write(&pdf_path, data).map_err(|e| format!("写入临时 PDF 失败: {e}"))?;
-    // Write UTF-8 with BOM so Windows PowerShell 5.1 parses Chinese error literals accurately.
-    let mut ps_bytes = vec![0xEF, 0xBB, 0xBF];
-    ps_bytes.extend_from_slice(WIN_PDF_PRINT_PS1.as_bytes());
-    std::fs::write(&ps1_path, ps_bytes).map_err(|e| format!("写入打印脚本失败: {e}"))?;
-
     let copies = options
         .get("copies")
         .and_then(|v| v.as_i64())
         .unwrap_or(1)
-        .clamp(1, 99);
+        .clamp(1, 99) as i32;
     let color_mode = options
         .get("color_mode")
         .and_then(|v| v.as_str())
         .unwrap_or("mono");
-    let duplex = options
+    let is_mono = color_mode.eq_ignore_ascii_case("mono");
+    let duplex_str = options
         .get("duplex")
         .and_then(|v| v.as_str())
         .unwrap_or("simplex");
-    let orientation = options
+    let duplex_mode = match duplex_str {
+        "long" => 1,
+        "short" => 2,
+        _ => 0,
+    };
+    let orient_str = options
         .get("orientation")
         .and_then(|v| v.as_str())
         .unwrap_or("portrait");
+    let orient_mode = match orient_str {
+        "portrait" => 1,
+        "landscape" => 2,
+        _ => 0,
+    };
     let page_start = options
         .get("page_start")
         .and_then(|v| v.as_i64())
-        .unwrap_or(1);
+        .unwrap_or(1)
+        .max(1) as i32;
     let page_end = options
         .get("page_end")
         .and_then(|v| v.as_i64())
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(0) as i32;
     let fit_to_page = options
         .get("fit_to_page")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
 
     log::info!(
-        "XWRZ PDF print: printer='{}', doc='{}', copies={}, color={}, duplex={}, orient={}, pages={}..{}",
+        "XWRZ native C++ PDF print: printer='{}', doc='{}', copies={}, mono={}, duplex={}, orient={}, pages={}..{}",
         effective_printer,
         file_name,
         copies,
-        color_mode,
-        duplex,
-        orientation,
+        is_mono,
+        duplex_str,
+        orient_str,
         page_start,
         page_end
     );
 
-    let out = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(&ps1_path)
-        .env("XWRZ_PDF_PATH", &pdf_path)
-        .env("XWRZ_PRINTER", &effective_printer)
-        .env("XWRZ_DOC_NAME", file_name)
-        .env("XWRZ_COPIES", copies.to_string())
-        .env("XWRZ_COLOR", color_mode)
-        .env("XWRZ_DUPLEX", duplex)
-        .env("XWRZ_ORIENT", orientation)
-        .env("XWRZ_PAGE_START", page_start.to_string())
-        .env("XWRZ_PAGE_END", page_end.to_string())
-        .env("XWRZ_FIT", if fit_to_page { "true" } else { "false" })
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+    let pdf_vec = data.to_vec();
+    let prn_owned = effective_printer.clone();
+    let doc_owned = file_name.to_owned();
 
-    let _ = std::fs::remove_file(&pdf_path);
+    // Run on a clean dedicated MTA worker thread so WinRT async `.get()` never blocks an STA apartment.
+    let join_res = std::thread::spawn(move || {
+        crate::platform::windows::print_pdf_raw_data(
+            &prn_owned,
+            &doc_owned,
+            &pdf_vec,
+            copies,
+            is_mono,
+            duplex_mode,
+            orient_mode,
+            page_start,
+            page_end,
+            fit_to_page,
+        )
+    })
+    .join();
 
-    match out {
-        Ok(res) if res.status.success() => {
-            log::info!("XWRZ PDF print succeeded on '{}'", effective_printer);
+    match join_res {
+        Ok(Ok(())) => {
+            log::info!(
+                "XWRZ native C++ PDF print succeeded on '{}'",
+                effective_printer
+            );
             Ok(())
         }
-        Ok(res) => {
-            let stderr = String::from_utf8_lossy(&res.stderr).trim().to_owned();
-            let stdout = String::from_utf8_lossy(&res.stdout).trim().to_owned();
-            let detail = if !stderr.is_empty() { stderr } else { stdout };
-            let first_line = detail.lines().next().unwrap_or("打印机驱动执行失败");
-            Err(first_line.chars().take(180).collect())
-        }
-        Err(e) => Err(format!("启动打印引擎失败: {e}")),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err("原生 PDF 打印线程执行异常".to_owned()),
     }
 }
 

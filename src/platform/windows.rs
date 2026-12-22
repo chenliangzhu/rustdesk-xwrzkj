@@ -4815,6 +4815,73 @@ pub fn get_default_printer_name() -> Option<String> {
 
 extern "C" {
     fn PrintXPSRawData(printer_name: *const u16, raw_data: *const u8, data_size: c_ulong) -> DWORD;
+    fn PrintPDFRawData(
+        printer_name: *const u16,
+        doc_name: *const u16,
+        raw_data: *const u8,
+        data_size: u32,
+        copies: i32,
+        is_mono: i32,
+        duplex_mode: i32,
+        orient_mode: i32,
+        page_start: i32,
+        page_end: i32,
+        fit_to_page: i32,
+        err_buf: *mut u8,
+        err_cap: u32,
+    ) -> i32;
+}
+
+pub fn print_pdf_raw_data(
+    printer_name: &str,
+    doc_name: &str,
+    data: &[u8],
+    copies: i32,
+    is_mono: bool,
+    duplex_mode: i32,
+    orient_mode: i32,
+    page_start: i32,
+    page_end: i32,
+    fit_to_page: bool,
+) -> std::result::Result<(), String> {
+    let printer_w = wide_string(printer_name);
+    let doc_w = wide_string(if doc_name.is_empty() {
+        "星网云打印文档"
+    } else {
+        doc_name
+    });
+    let mut err_buf = vec![0u8; 512];
+    let rc = unsafe {
+        PrintPDFRawData(
+            printer_w.as_ptr(),
+            doc_w.as_ptr(),
+            data.as_ptr(),
+            data.len() as u32,
+            copies,
+            if is_mono { 1 } else { 0 },
+            duplex_mode,
+            orient_mode,
+            page_start,
+            page_end,
+            if fit_to_page { 1 } else { 0 },
+            err_buf.as_mut_ptr(),
+            err_buf.len() as u32,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        let end = err_buf
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(err_buf.len());
+        let msg = String::from_utf8_lossy(&err_buf[..end]).trim().to_owned();
+        Err(if msg.is_empty() {
+            format!("原生打印驱动调用失败 (错误码 {rc})")
+        } else {
+            msg
+        })
+    }
 }
 
 pub fn send_raw_data_to_printer(printer_name: Option<String>, data: Vec<u8>) -> ResultType<()> {
