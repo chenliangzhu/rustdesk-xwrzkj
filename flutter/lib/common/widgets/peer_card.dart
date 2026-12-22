@@ -3,6 +3,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter_hbb/common/widgets/xwrz_print_sheet.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -578,6 +579,22 @@ abstract class BasePeerCard extends StatelessWidget {
     final List<MenuEntryBase<String>> menuItems = [
       _connectAction(context),
       _transferFileAction(context),
+      if (!isDesktop &&
+          !isWeb &&
+          (peer.platform == kPeerPlatformWindows || peer.platform.isEmpty))
+        MenuEntryButton<String>(
+          childBuilder: (TextStyle? style) =>
+              Text('发往此电脑打印', style: style),
+          proc: () {
+            Future.delayed(Duration.zero, () {
+              pickAndShowXwrzPrintSheet(
+                context,
+                preselectedTargetId: peer.id,
+              );
+            });
+          },
+          dismissOnClicked: true,
+        ),
       if (!isViewCameraMenuHidden()) _viewCameraAction(context),
       if (!isTerminalMenuHidden()) _terminalAction(context),
     ];

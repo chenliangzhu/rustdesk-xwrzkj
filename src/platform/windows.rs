@@ -4789,6 +4789,30 @@ pub fn get_printer_names() -> ResultType<Vec<String>> {
     }
 }
 
+pub fn get_default_printer_name() -> Option<String> {
+    let mut needed_bytes = 0;
+    unsafe {
+        GetDefaultPrinterW(std::ptr::null_mut(), &mut needed_bytes);
+    }
+    if needed_bytes == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; needed_bytes as usize];
+    let ok = unsafe { GetDefaultPrinterW(buf.as_mut_ptr() as *mut _, &mut needed_bytes) };
+    if ok == 0 {
+        return None;
+    }
+    let s = String::from_utf16_lossy(&buf)
+        .trim_end_matches('\0')
+        .trim()
+        .to_owned();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
 extern "C" {
     fn PrintXPSRawData(printer_name: *const u16, raw_data: *const u8, data_size: c_ulong) -> DWORD;
 }

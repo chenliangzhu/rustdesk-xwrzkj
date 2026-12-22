@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
+import 'package:flutter_hbb/common/widgets/xwrz_print_sheet.dart';
 import 'package:flutter_hbb/common/xwrz_design.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -302,16 +303,19 @@ class _ConnectionPageState extends State<ConnectionPage> {
                   child: OutlinedButton.icon(
                     onPressed: () => onConnect(isFileTransfer: true),
                     icon: Icon(Icons.folder_copy_outlined,
-                        size: 17, color: t.textPrimary),
+                        size: 16, color: t.textPrimary),
                     label: Text(
-                      '文件传输',
+                      '传文件',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 14,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w600,
                         color: t.textPrimary,
                       ),
                     ),
                     style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
                       side: BorderSide(color: t.borderHairline, width: 1),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
@@ -321,7 +325,42 @@ class _ConnectionPageState extends State<ConnectionPage> {
                 ),
               ),
               if (!isWeb) ...[
-                const SizedBox(width: 12),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SizedBox(
+                    height: 44,
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        final typedId = _idController.id.replaceAll(' ', '').trim();
+                        FocusScope.of(context).unfocus();
+                        pickAndShowXwrzPrintSheet(
+                          context,
+                          preselectedTargetId: typedId.isNotEmpty ? typedId : null,
+                        );
+                      },
+                      icon: Icon(Icons.print_outlined,
+                          size: 16, color: t.textPrimary),
+                      label: Text(
+                        '云打印',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: t.textPrimary,
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        side: BorderSide(color: t.borderHairline, width: 1),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
                 Expanded(
                   child: SizedBox(
                     height: 44,
@@ -332,16 +371,19 @@ class _ConnectionPageState extends State<ConnectionPage> {
                         );
                       },
                       icon: Icon(Icons.qr_code_scanner_rounded,
-                          size: 17, color: t.textPrimary),
+                          size: 16, color: t.textPrimary),
                       label: Text(
-                        '扫码配置',
+                        '扫一扫',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 14,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w600,
                           color: t.textPrimary,
                         ),
                       ),
                       style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
                         side: BorderSide(color: t.borderHairline, width: 1),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),

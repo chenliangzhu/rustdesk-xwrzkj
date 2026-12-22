@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/widgets/xwrz_print_sheet.dart';
 import 'package:flutter_hbb/common/xwrz_design.dart';
+import 'package:flutter_hbb/common/xwrz_mobile_print.dart';
+import 'package:flutter_hbb/mobile/pages/cloud_print_page.dart';
 import 'package:flutter_hbb/mobile/pages/server_page.dart';
 import 'package:flutter_hbb/mobile/pages/settings_page.dart';
 import 'package:flutter_hbb/web/settings_page.dart';
@@ -30,6 +33,8 @@ class HomePageState extends State<HomePage> {
   int get selectedIndex => _selectedIndex;
   final List<PageShape> _pages = [];
   int _chatPageTabIndex = -1;
+  int _printPageTabIndex = -1;
+  bool _openingSharedPrintSheet = false;
   bool get isChatPageCurrentTab =>
       isAndroid ? _selectedIndex == _chatPageTabIndex : false;
 
@@ -43,14 +48,57 @@ class HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     initPages();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      XwrzMobilePrintService.instance.registerSharedFileHandler(
+        _handleIncomingSharedPrintFile,
+        switchToPrintTab: () {
+          if (mounted &&
+              _printPageTabIndex >= 0 &&
+              _printPageTabIndex < _pages.length) {
+            setState(() {
+              _selectedIndex = _printPageTabIndex;
+            });
+          }
+        },
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    XwrzMobilePrintService.instance
+        .unregisterSharedFileHandler(_handleIncomingSharedPrintFile);
+    super.dispose();
+  }
+
+  void _handleIncomingSharedPrintFile(String filePath, String fileName) {
+    if (!mounted || _openingSharedPrintSheet) return;
+    _openingSharedPrintSheet = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        if (!mounted) return;
+        await showXwrzPrintSheet(
+          context,
+          filePath: filePath,
+          fileName: fileName,
+        );
+      } finally {
+        _openingSharedPrintSheet = false;
+      }
+    });
   }
 
   void initPages() {
     _pages.clear();
+    _printPageTabIndex = -1;
     if (!bind.isIncomingOnly()) {
       _pages.add(ConnectionPage(
         appBarActions: const [],
       ));
+      if (!isWeb) {
+        _printPageTabIndex = _pages.length;
+        _pages.add(CloudPrintPage());
+      }
     }
     if (isAndroid && !bind.isOutgoingOnly()) {
       _chatPageTabIndex = _pages.length;
@@ -65,6 +113,9 @@ class HomePageState extends State<HomePage> {
           ? Icons.desktop_windows_rounded
           : Icons.desktop_windows_outlined;
     }
+    if (page is CloudPrintPage) {
+      return selected ? Icons.print_rounded : Icons.print_outlined;
+    }
     if (page is SettingsPage) {
       return selected ? Icons.settings_rounded : Icons.settings_outlined;
     }
@@ -78,6 +129,7 @@ class HomePageState extends State<HomePage> {
 
   String _tabLabelFor(PageShape page) {
     if (page is ConnectionPage) return '远控';
+    if (page is CloudPrintPage) return '云打印';
     if (page is SettingsPage) return '设置';
     return page.title;
   }
