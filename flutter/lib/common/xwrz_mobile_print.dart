@@ -69,6 +69,56 @@ class XwrzPrintTarget {
       defaultPrinter: (j['default_printer'] ?? '').toString().trim(),
     );
   }
+
+  String get defaultPrinterDisplay =>
+      defaultPrinter.isNotEmpty
+          ? defaultPrinter
+          : (printers.isNotEmpty ? printers.first : '');
+
+  bool get hasPhysicalPrinters => printers.isNotEmpty;
+}
+
+/// Flattened, user-centric Cloud Printer choice across all bound Windows PCs.
+/// Lets mobile users pick "scx4321 (win-mt43c9qil78)" directly in one tap
+/// without guessing which computer hostname owns which physical printer.
+class XwrzCloudPrinterChoice {
+  final XwrzPrintTarget target;
+  final String printerName; // '' means target PC's system default printer
+  final bool isDefaultOnTarget;
+
+  const XwrzCloudPrinterChoice({
+    required this.target,
+    required this.printerName,
+    this.isDefaultOnTarget = false,
+  });
+
+  String get key => '${target.id}::${printerName.trim()}';
+
+  bool get hasVerifiedPrinter =>
+      printerName.isNotEmpty || target.hasPhysicalPrinters;
+
+  String get primaryTitle {
+    if (printerName.isNotEmpty) {
+      return printerName;
+    }
+    if (target.defaultPrinterDisplay.isNotEmpty) {
+      return target.defaultPrinterDisplay;
+    }
+    return '${target.name}（未检测到实体打印机）';
+  }
+
+  String get secondarySubtitle {
+    final hostLabel = '${target.name}（ID ${formatGroupedId(target.id)}）';
+    if (!target.printOnline) {
+      return '$hostLabel · 离线（开机自动补打）';
+    }
+    if (!hasVerifiedPrinter) {
+      return '$hostLabel · 在线但未连接物理打印机';
+    }
+    return isDefaultOnTarget
+        ? '$hostLabel · 在线可出纸 · 默认'
+        : '$hostLabel · 在线可出纸';
+  }
 }
 
 class XwrzPrintOptions {
@@ -395,7 +445,9 @@ class XwrzMobilePrintService {
           }
         }
       }
-      if (list.isNotEmpty) return list;
+      if (list.isNotEmpty) {
+        return _sortTargetsPrinterFirst(list);
+      }
     } catch (_) {}
 
     // Fallback: synthesize from AddressBook Windows peers if API targets empty
@@ -428,7 +480,126 @@ class XwrzMobilePrintService {
         ),
       );
     }
-    return fallback;
+    return _sortTargetsPrinterFirst(fallback);
+  }
+
+  List<XwrzPrintTarget> _sortTargetsPrinterFirst(List<XwrzPrintTarget> input) {
+    final copy = List<XwrzPrintTarget>.from(input);
+    int score(XwrzPrintTarget t) {
+      var s = 0;
+      if (t.printOnline && t.hasPhysicalPrinters) s += 1000;
+      if (t.hasPhysicalPrinters) s += 400;
+      if (t.printOnline) s += 200;
+      if (t.online) s += 100;
+      return s;
+    }
+
+    copy.sort((a, b) {
+      final diff = score(b) - score(a);
+      if (diff != 0) return diff;
+      return b.lastSeen.compareTo(a.lastSeen);
+    });
+    return copy;
+  }
+
+  /// Builds a flattened list of all physical cloud printers across all bound computers.
+  /// Computers with real physical printers appear first (one entry per physical printer);
+  /// computers without detected physical printers appear at the bottom as fallback hosts.
+  List<XwrzCloudPrinterChoice> buildCloudPrinterChoices(
+    List<XwrzPrintTarget> targets,
+  ) {
+    final sorted = _sortTargetsPrinterFirst(targets);
+    final withPrinters = <XwrzCloudPrinterChoice>[];
+    final withoutPrinters = <XwrzCloudPrinterChoice>[];
+
+    for (final t in sorted) {
+      if (t.printers.isNotEmpty) {
+        final defName = t.defaultPrinterDisplay;
+        final orderedPrns = <String>[
+          if (defName.isNotEmpty && t.printers.contains(defName)) defName,
+          ...t.printers.where((p) => p != defName),
+        ];
+        for (final prn in orderedPrns) {
+          withPrinters.add(
+            XwrzCloudPrinterChoice(
+              target: t,
+              printerName: prn,
+              isDefaultOnTarget: prn == defName,
+            ),
+          );
+        }
+      } else {
+        withoutPrinters.add(
+          XwrzCloudPrinterChoice(
+            target: t,
+            printerName: '',
+            isDefaultOnTarget: false,
+          ),
+        );
+      }
+    }
+    return [...withPrinters, ...withoutPrinters];
+  }
+
+  /// Picks the best initial cloud printer choice:
+  /// 1. Explicit `preselectedTargetId` (e.g. user tapped "发往此电脑打印" on a specific PC card)
+  /// 2. Saved `(lastTargetId, savedPrinter)` — ONLY if that target actually has a physical printer
+  ///    (or if no computer on the account has reported physical printers yet).
+  /// 3. First online physical printer across the user's computers (e.g. `scx4321` on `win-mt43c9qil78`).
+  XwrzCloudPrinterChoice? resolvePreferredChoice(
+    List<XwrzPrintTarget> targets, {
+    String? preselectedTargetId,
+    String? preselectedPrinterName,
+  }) {
+    final choices = buildCloudPrinterChoices(targets);
+    if (choices.isEmpty) return null;
+
+    final anyHasRealPrinter = choices.any((c) => c.hasVerifiedPrinter);
+
+    final explicitTid = (preselectedTargetId ?? '').replaceAll(' ', '').trim();
+    final explicitPrn = (preselectedPrinterName ?? '').trim();
+    if (explicitTid.isNotEmpty) {
+      if (explicitPrn.isNotEmpty) {
+        for (final c in choices) {
+          if (c.target.id == explicitTid && c.printerName == explicitPrn) {
+            return c;
+          }
+        }
+      }
+      final savedPrn = getSavedPrinterForTarget(explicitTid);
+      if (savedPrn.isNotEmpty) {
+        for (final c in choices) {
+          if (c.target.id == explicitTid && c.printerName == savedPrn) {
+            return c;
+          }
+        }
+      }
+      for (final c in choices) {
+        if (c.target.id == explicitTid) return c;
+      }
+    }
+
+    final lastTid = getLastTargetId();
+    if (lastTid.isNotEmpty) {
+      final savedPrn = getSavedPrinterForTarget(lastTid);
+      if (savedPrn.isNotEmpty) {
+        for (final c in choices) {
+          if (c.target.id == lastTid &&
+              c.printerName == savedPrn &&
+              (c.hasVerifiedPrinter || !anyHasRealPrinter)) {
+            return c;
+          }
+        }
+      }
+      for (final c in choices) {
+        if (c.target.id == lastTid &&
+            (c.hasVerifiedPrinter || !anyHasRealPrinter)) {
+          return c;
+        }
+      }
+    }
+
+    return choices.first;
   }
 
   Future<List<XwrzPrintJobRecord>> fetchJobs() async {

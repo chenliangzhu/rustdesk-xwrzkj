@@ -32,6 +32,9 @@ class _CloudPrintPageState extends State<CloudPrintPage> {
 
   List<XwrzPrintTarget> _targets = const [];
   List<XwrzPrintJobRecord> _jobs = const [];
+  String? _selectedTargetId;
+  String _selectedPrinterName = '';
+  bool _printerPickerExpanded = false;
   bool _loading = false;
   Timer? _pollTimer;
   Worker? _userWatchWorker;
@@ -81,9 +84,28 @@ class _CloudPrintPageState extends State<CloudPrintPage> {
         _svc.fetchJobs(),
       ]);
       if (!mounted) return;
+      final targets = results[0] as List<XwrzPrintTarget>;
+      final jobs = results[1] as List<XwrzPrintJobRecord>;
+      final choices = _svc.buildCloudPrinterChoices(targets);
+      XwrzCloudPrinterChoice? matched;
+      if (_selectedTargetId != null) {
+        for (final c in choices) {
+          if (c.target.id == _selectedTargetId &&
+              c.printerName == _selectedPrinterName) {
+            // Only keep a 0-printer host auto-selected if user explicitly picked it or no printer host exists
+            if (c.hasVerifiedPrinter || !choices.any((x) => x.hasVerifiedPrinter)) {
+              matched = c;
+            }
+            break;
+          }
+        }
+      }
+      matched ??= _svc.resolvePreferredChoice(targets);
       setState(() {
-        _targets = results[0] as List<XwrzPrintTarget>;
-        _jobs = results[1] as List<XwrzPrintJobRecord>;
+        _targets = targets;
+        _jobs = jobs;
+        _selectedTargetId = matched?.target.id;
+        _selectedPrinterName = matched?.printerName ?? '';
         _loading = false;
       });
     } catch (_) {
@@ -92,15 +114,33 @@ class _CloudPrintPageState extends State<CloudPrintPage> {
     }
   }
 
-  XwrzPrintTarget? get _preferredTarget {
-    if (_targets.isEmpty) return null;
-    final lastId = _svc.getLastTargetId();
-    if (lastId.isNotEmpty) {
-      for (final item in _targets) {
-        if (item.id == lastId) return item;
+  List<XwrzCloudPrinterChoice> get _printerChoices =>
+      _svc.buildCloudPrinterChoices(_targets);
+
+  XwrzCloudPrinterChoice? get _activeChoice {
+    final choices = _printerChoices;
+    if (choices.isEmpty) return null;
+    if (_selectedTargetId != null) {
+      for (final c in choices) {
+        if (c.target.id == _selectedTargetId &&
+            c.printerName == _selectedPrinterName) {
+          return c;
+        }
+      }
+      for (final c in choices) {
+        if (c.target.id == _selectedTargetId) return c;
       }
     }
-    return _targets.first;
+    return _svc.resolvePreferredChoice(_targets);
+  }
+
+  Future<void> _selectCloudPrinter(XwrzCloudPrinterChoice choice) async {
+    setState(() {
+      _selectedTargetId = choice.target.id;
+      _selectedPrinterName = choice.printerName;
+      _printerPickerExpanded = false;
+    });
+    await _svc.saveLastSelection(choice.target.id, choice.printerName);
   }
 
   Future<void> _showPhotoSourceActionSheet(XwrzTokens t) async {
@@ -165,9 +205,11 @@ class _CloudPrintPageState extends State<CloudPrintPage> {
       ),
     );
     if (action == null || !mounted) return;
+    final choice = _activeChoice;
     final jobId = await pickAndShowXwrzPrintSheet(
       context,
-      preselectedTargetId: _preferredTarget?.id,
+      preselectedTargetId: choice?.target.id,
+      preselectedPrinterName: choice?.printerName,
       pickFromPhotos: action == 'gallery',
       takeCameraPhoto: action == 'camera',
     );
@@ -221,7 +263,8 @@ class _CloudPrintPageState extends State<CloudPrintPage> {
   }
 
   Widget _buildPrintConsoleHero(XwrzTokens t) {
-    final pref = _preferredTarget;
+    final active = _activeChoice;
+    final choices = _printerChoices;
 
     return Container(
       decoration: t.cardDecoration(radius: 20),
@@ -268,69 +311,229 @@ class _CloudPrintPageState extends State<CloudPrintPage> {
                   ],
                 ),
               ),
+              if (_svc.isLoggedIn)
+                IconButton(
+                  tooltip: '刷新云打印机列表',
+                  onPressed: () => _refreshAll(silent: false),
+                  visualDensity: VisualDensity.compact,
+                  icon: _loading
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(
+                          Icons.sync_rounded,
+                          size: 19,
+                          color: t.accentText,
+                        ),
+                ),
             ],
           ),
           const SizedBox(height: 14),
 
-          // Target printer host status strip
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: t.surfaceSubtle,
-              borderRadius: BorderRadius.circular(13),
-              border: Border.all(color: t.borderHairline),
+          // Interactive Cloud Printer Selector Card (tap to expand & switch across all PCs)
+          Material(
+            color: t.surfaceSubtle,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(
+                color: _printerPickerExpanded ? t.accentPrimary : t.borderHairline,
+                width: _printerPickerExpanded ? 1.2 : 1.0,
+              ),
             ),
-            child: Row(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Icon(
-                  pref == null
-                      ? Icons.info_outline_rounded
-                      : (pref.printOnline
-                          ? Icons.check_circle_rounded
-                          : Icons.schedule_rounded),
-                  size: 17,
-                  color: pref == null
-                      ? t.textSecondary
-                      : (pref.printOnline ? t.signalReadyFg : t.signalWarnFg),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    !_svc.isLoggedIn
-                        ? '请先在上方登录星网账号以同步您的打印机电脑'
-                        : (pref == null
-                            ? '暂未检测到在线电脑，请确认打印机电脑已登录同一账号'
-                            : (pref.printOnline
-                                ? '就绪主机：${pref.name}${pref.defaultPrinter.isNotEmpty ? " · ${pref.defaultPrinter}" : ""}'
-                                : '默认主机：${pref.name}（离线 · 提交后开机自动出纸）')),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: t.textPrimary,
-                    ),
-                  ),
-                ),
-                if (_svc.isLoggedIn)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: () => _refreshAll(silent: false),
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: _loading
-                          ? const SizedBox(
-                              width: 15,
-                              height: 15,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : Icon(
-                              Icons.sync_rounded,
-                              size: 17,
-                              color: t.textSecondary,
+                InkWell(
+                  onTap: !_svc.isLoggedIn || choices.isEmpty
+                      ? () => _refreshAll(silent: false)
+                      : () => setState(() {
+                            _printerPickerExpanded = !_printerPickerExpanded;
+                          }),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 11),
+                    child: Row(
+                      children: [
+                        Icon(
+                          active == null
+                              ? Icons.info_outline_rounded
+                              : (active.target.printOnline &&
+                                      active.hasVerifiedPrinter
+                                  ? Icons.check_circle_rounded
+                                  : Icons.warning_amber_rounded),
+                          size: 19,
+                          color: active == null
+                              ? t.textSecondary
+                              : (active.target.printOnline &&
+                                      active.hasVerifiedPrinter
+                                  ? t.signalReadyFg
+                                  : t.signalWarnFg),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: !_svc.isLoggedIn
+                              ? Text(
+                                  '请先在上方登录星网账号以同步您的云打印机',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: t.textPrimary,
+                                  ),
+                                )
+                              : (active == null
+                                  ? Text(
+                                      '暂未检测到在线电脑，点击刷新重试',
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: t.textPrimary,
+                                      ),
+                                    )
+                                  : Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '当前打印机：${active.primaryTitle}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 14.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: t.textPrimary,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          active.secondarySubtitle,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w500,
+                                            color: active.target.printOnline &&
+                                                    active.hasVerifiedPrinter
+                                                ? t.textSecondary
+                                                : t.signalWarnFg,
+                                          ),
+                                        ),
+                                      ],
+                                    )),
+                        ),
+                        if (_svc.isLoggedIn && choices.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: t.surfaceCard,
+                              borderRadius: BorderRadius.circular(8),
+                              border:
+                                  Border.all(color: t.borderHairline, width: 0.8),
                             ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  _printerPickerExpanded ? '收起' : '切换',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: t.accentText,
+                                  ),
+                                ),
+                                Icon(
+                                  _printerPickerExpanded
+                                      ? Icons.keyboard_arrow_up_rounded
+                                      : Icons.keyboard_arrow_down_rounded,
+                                  size: 17,
+                                  color: t.accentText,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
+                ),
+                if (_printerPickerExpanded && choices.isNotEmpty) ...[
+                  Divider(height: 1, color: t.borderHairline),
+                  ...choices.map((c) {
+                    final isSelected = active != null && c.key == active.key;
+                    return InkWell(
+                      onTap: () => _selectCloudPrinter(c),
+                      child: Container(
+                        color: isSelected
+                            ? t.accentSoftBg.withOpacity(0.65)
+                            : Colors.transparent,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 10),
+                        child: Row(
+                          children: [
+                            Icon(
+                              c.hasVerifiedPrinter
+                                  ? Icons.print_rounded
+                                  : Icons.desktop_windows_outlined,
+                              size: 18,
+                              color: isSelected
+                                  ? t.accentText
+                                  : (c.hasVerifiedPrinter
+                                      ? t.textPrimary
+                                      : t.textTertiary),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    c.primaryTitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: isSelected
+                                          ? FontWeight.w700
+                                          : FontWeight.w600,
+                                      color: c.hasVerifiedPrinter
+                                          ? t.textPrimary
+                                          : t.textSecondary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    c.secondarySubtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: c.target.printOnline &&
+                                              c.hasVerifiedPrinter
+                                          ? t.signalReadyFg
+                                          : t.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              isSelected
+                                  ? Icons.radio_button_checked_rounded
+                                  : Icons.radio_button_off_rounded,
+                              size: 19,
+                              color:
+                                  isSelected ? t.accentText : t.textTertiary,
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ],
               ],
             ),
           ),
@@ -342,9 +545,11 @@ class _CloudPrintPageState extends State<CloudPrintPage> {
             height: 50,
             child: ElevatedButton.icon(
               onPressed: () async {
+                final choice = _activeChoice;
                 final jobId = await pickAndShowXwrzPrintSheet(
                   context,
-                  preselectedTargetId: pref?.id,
+                  preselectedTargetId: choice?.target.id,
+                  preselectedPrinterName: choice?.printerName,
                 );
                 if (jobId != null) {
                   await _refreshAll();

@@ -19,6 +19,7 @@ const ColorFilter _kMonochromePaperFilter = ColorFilter.matrix(<double>[
 Future<int?> pickAndShowXwrzPrintSheet(
   BuildContext context, {
   String? preselectedTargetId,
+  String? preselectedPrinterName,
   bool pickFromPhotos = false,
   bool takeCameraPhoto = false,
 }) async {
@@ -68,6 +69,7 @@ Future<int?> pickAndShowXwrzPrintSheet(
       filePath: pickedPath,
       fileName: pickedName,
       preselectedTargetId: preselectedTargetId,
+      preselectedPrinterName: preselectedPrinterName,
     );
   } catch (e) {
     showToast('选择文件失败: $e');
@@ -82,9 +84,11 @@ Future<int?> showXwrzPrintSheet(
   required String filePath,
   String? fileName,
   String? preselectedTargetId,
+  String? preselectedPrinterName,
 }) {
   return showModalBottomSheet<int>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
@@ -92,6 +96,7 @@ Future<int?> showXwrzPrintSheet(
       initialFilePath: filePath,
       initialFileName: fileName,
       preselectedTargetId: preselectedTargetId,
+      preselectedPrinterName: preselectedPrinterName,
     ),
   );
 }
@@ -100,12 +105,14 @@ class _XwrzPrintSheetBody extends StatefulWidget {
   final String initialFilePath;
   final String? initialFileName;
   final String? preselectedTargetId;
+  final String? preselectedPrinterName;
 
   const _XwrzPrintSheetBody({
     Key? key,
     required this.initialFilePath,
     this.initialFileName,
     this.preselectedTargetId,
+    this.preselectedPrinterName,
   }) : super(key: key);
 
   @override
@@ -130,6 +137,7 @@ class _XwrzPrintSheetBodyState extends State<_XwrzPrintSheetBody> {
   bool _loadingTargets = true;
   String? _selectedTargetId;
   String _selectedPrinterName = ''; // '' means target PC's default physical printer
+  bool _printerListExpanded = false;
 
   XwrzPrintOptions _options = const XwrzPrintOptions();
   bool _customPageRange = false;
@@ -207,27 +215,23 @@ class _XwrzPrintSheetBodyState extends State<_XwrzPrintSheetBody> {
     try {
       final list = await _svc.fetchTargets();
       if (!mounted) return;
-      String? chosenId = widget.preselectedTargetId?.replaceAll(' ', '').trim();
-      if (chosenId == null ||
-          chosenId.isEmpty ||
-          !list.any((t) => t.id == chosenId)) {
-        final saved = _svc.getLastTargetId();
-        if (saved.isNotEmpty && list.any((t) => t.id == saved)) {
-          chosenId = saved;
-        } else if (list.isNotEmpty) {
-          chosenId = list.first.id;
-        }
-      }
-      var chosenPrinter = '';
-      if (chosenId != null) {
-        final target = list.firstWhere((t) => t.id == chosenId);
-        chosenPrinter = _resolveInitialPrinterForTarget(target);
-      }
+      final preferred = _svc.resolvePreferredChoice(
+        list,
+        preselectedTargetId: _selectedTargetId ?? widget.preselectedTargetId,
+        preselectedPrinterName: _selectedPrinterName.isNotEmpty
+            ? _selectedPrinterName
+            : widget.preselectedPrinterName,
+      );
       setState(() {
         _targets = list;
-        _selectedTargetId = chosenId;
-        _selectedPrinterName = chosenPrinter;
+        _selectedTargetId = preferred?.target.id;
+        _selectedPrinterName = preferred?.printerName ?? '';
         _loadingTargets = false;
+        if (preferred != null &&
+            !preferred.hasVerifiedPrinter &&
+            list.any((x) => x.hasPhysicalPrinters)) {
+          _printerListExpanded = true;
+        }
       });
     } catch (_) {
       if (!mounted) return;
@@ -235,16 +239,24 @@ class _XwrzPrintSheetBodyState extends State<_XwrzPrintSheetBody> {
     }
   }
 
-  String _resolveInitialPrinterForTarget(XwrzPrintTarget target) {
-    final saved = _svc.getSavedPrinterForTarget(target.id);
-    if (saved.isNotEmpty && target.printers.contains(saved)) {
-      return saved;
+  List<XwrzCloudPrinterChoice> get _allPrinterChoices =>
+      _svc.buildCloudPrinterChoices(_targets);
+
+  XwrzCloudPrinterChoice? get _activePrinterChoice {
+    final choices = _allPrinterChoices;
+    if (choices.isEmpty) return null;
+    if (_selectedTargetId != null) {
+      for (final c in choices) {
+        if (c.target.id == _selectedTargetId &&
+            c.printerName == _selectedPrinterName) {
+          return c;
+        }
+      }
+      for (final c in choices) {
+        if (c.target.id == _selectedTargetId) return c;
+      }
     }
-    if (target.defaultPrinter.isNotEmpty &&
-        target.printers.contains(target.defaultPrinter)) {
-      return target.defaultPrinter;
-    }
-    return '';
+    return choices.first;
   }
 
   XwrzPrintTarget? get _currentTarget {
@@ -370,37 +382,39 @@ class _XwrzPrintSheetBodyState extends State<_XwrzPrintSheetBody> {
     final mq = MediaQuery.of(context);
     final reduceMotion = mq.disableAnimations;
 
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: mq.size.height * 0.90,
-      ),
-      decoration: BoxDecoration(
-        color: t.bgCanvas,
+    return Material(
+      color: t.bgCanvas,
+      shape: RoundedRectangleBorder(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border.all(color: t.borderHairline, width: 0.8),
+        side: BorderSide(color: t.borderHairline, width: 0.8),
       ),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _buildSheetHeader(t),
-          Flexible(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildPaperPreviewStage(t, reduceMotion),
-                  const SizedBox(height: 12),
-                  _buildTargetAndPrinterCard(t),
-                  const SizedBox(height: 12),
-                  _buildPrintParametersCard(t),
-                ],
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: mq.size.height * 0.90,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _buildSheetHeader(t),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildPaperPreviewStage(t, reduceMotion),
+                    const SizedBox(height: 12),
+                    _buildTargetAndPrinterCard(t),
+                    const SizedBox(height: 12),
+                    _buildPrintParametersCard(t),
+                  ],
+                ),
               ),
             ),
-          ),
-          _buildBottomActionFooter(t, mq),
-        ],
+            _buildBottomActionFooter(t, mq),
+          ],
+        ),
       ),
     );
   }
@@ -781,7 +795,8 @@ class _XwrzPrintSheetBodyState extends State<_XwrzPrintSheetBody> {
       );
     }
 
-    final target = _currentTarget;
+    final activeChoice = _activePrinterChoice;
+    final choices = _allPrinterChoices;
 
     return Container(
       decoration: t.cardDecoration(radius: 18),
@@ -792,9 +807,9 @@ class _XwrzPrintSheetBodyState extends State<_XwrzPrintSheetBody> {
           Row(
             children: [
               Text(
-                '目标电脑与物理打印机',
+                '选择出纸云打印机',
                 style: TextStyle(
-                  fontSize: 13,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w700,
                   color: t.textSecondary,
                 ),
@@ -820,7 +835,7 @@ class _XwrzPrintSheetBodyState extends State<_XwrzPrintSheetBody> {
                             size: 14, color: t.accentText),
                         const SizedBox(width: 3),
                         Text(
-                          '刷新',
+                          '刷新列表',
                           style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
@@ -834,7 +849,7 @@ class _XwrzPrintSheetBodyState extends State<_XwrzPrintSheetBody> {
             ],
           ),
           const SizedBox(height: 8),
-          if (_targets.isEmpty && !_loadingTargets)
+          if (choices.isEmpty && !_loadingTargets)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Text(
@@ -846,315 +861,197 @@ class _XwrzPrintSheetBodyState extends State<_XwrzPrintSheetBody> {
                 ),
               ),
             )
-          else if (target != null) ...[
-            // Row 1: Target Computer Picker
-            InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: () => _showTargetPickerModal(t),
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 50),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: t.surfaceSubtle,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: t.borderHairline),
+          else if (activeChoice != null)
+            Material(
+              color: t.surfaceSubtle,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(13),
+                side: BorderSide(
+                  color: _printerListExpanded
+                      ? t.accentPrimary
+                      : t.borderHairline,
+                  width: _printerListExpanded ? 1.2 : 1.0,
                 ),
-                child: Row(
-                  children: [
-                    Icon(Icons.desktop_windows_rounded,
-                        size: 20, color: t.accentText),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  InkWell(
+                    onTap: () => setState(() {
+                      _printerListExpanded = !_printerListExpanded;
+                    }),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      child: Row(
                         children: [
-                          Text(
-                            target.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w700,
-                              color: t.textPrimary,
-                            ),
+                          Icon(
+                            activeChoice.hasVerifiedPrinter
+                                ? Icons.print_rounded
+                                : Icons.warning_amber_rounded,
+                            size: 21,
+                            color: activeChoice.hasVerifiedPrinter
+                                ? t.accentText
+                                : t.signalWarnFg,
                           ),
-                          const SizedBox(height: 2),
-                          Row(
-                            children: [
-                              Icon(
-                                target.printOnline
-                                    ? Icons.check_circle_rounded
-                                    : Icons.schedule_rounded,
-                                size: 13,
-                                color: target.printOnline
-                                    ? t.signalReadyFg
-                                    : t.signalWarnFg,
-                              ),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: Text(
-                                  target.printOnline
-                                      ? '在线可立即出纸 · ID ${formatGroupedId(target.id)}'
-                                      : '电脑当前离线 · 开机后自动补打',
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  activeChoice.primaryTitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: t.textPrimary,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  activeChoice.secondarySubtitle,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: target.printOnline
+                                    color: activeChoice.target.printOnline &&
+                                            activeChoice.hasVerifiedPrinter
                                         ? t.signalReadyFg
                                         : t.signalWarnFg,
                                   ),
                                 ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: t.surfaceCard,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                  color: t.borderHairline, width: 0.8),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  _printerListExpanded
+                                      ? '收起'
+                                      : '切换 (${choices.length})',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: t.accentText,
+                                  ),
+                                ),
+                                Icon(
+                                  _printerListExpanded
+                                      ? Icons.keyboard_arrow_up_rounded
+                                      : Icons.keyboard_arrow_down_rounded,
+                                  size: 17,
+                                  color: t.accentText,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (_printerListExpanded) ...[
+                    Divider(height: 1, color: t.borderHairline),
+                    ...choices.map((c) {
+                      final isSelected = c.key == activeChoice.key;
+                      return InkWell(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            _selectedTargetId = c.target.id;
+                            _selectedPrinterName = c.printerName;
+                            _printerListExpanded = false;
+                          });
+                          _svc.saveLastSelection(c.target.id, c.printerName);
+                        },
+                        child: Container(
+                          color: isSelected
+                              ? t.accentSoftBg.withOpacity(0.65)
+                              : Colors.transparent,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 10),
+                          child: Row(
+                            children: [
+                              Icon(
+                                c.hasVerifiedPrinter
+                                    ? Icons.print_rounded
+                                    : Icons.desktop_windows_outlined,
+                                size: 18,
+                                color: isSelected
+                                    ? t.accentText
+                                    : (c.hasVerifiedPrinter
+                                        ? t.textPrimary
+                                        : t.textTertiary),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      c.primaryTitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 14.5,
+                                        fontWeight: isSelected
+                                            ? FontWeight.w700
+                                            : FontWeight.w600,
+                                        color: c.hasVerifiedPrinter
+                                            ? t.textPrimary
+                                            : t.textSecondary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      c.secondarySubtitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: c.target.printOnline &&
+                                                c.hasVerifiedPrinter
+                                            ? t.signalReadyFg
+                                            : t.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                isSelected
+                                    ? Icons.radio_button_checked_rounded
+                                    : Icons.radio_button_off_rounded,
+                                size: 19,
+                                color:
+                                    isSelected ? t.accentText : t.textTertiary,
                               ),
                             ],
                           ),
-                        ],
-                      ),
-                    ),
-                    Icon(Icons.unfold_more_rounded,
-                        size: 20, color: t.textSecondary),
+                        ),
+                      );
+                    }),
                   ],
-                ),
+                ],
               ),
             ),
-            const SizedBox(height: 8),
-            // Row 2: Physical Printer Picker on that Computer
-            InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: () => _showPrinterPickerModal(t, target),
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 48),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: t.surfaceSubtle,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: t.borderHairline),
-                ),
-                child: Row(
-                  children: [
-                    Icon(Icons.print_rounded, size: 19, color: t.textPrimary),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _selectedPrinterName.isEmpty
-                                ? (target.defaultPrinter.isNotEmpty
-                                    ? '${target.defaultPrinter}（默认）'
-                                    : '自动使用电脑默认物理打印机')
-                                : (_selectedPrinterName == target.defaultPrinter
-                                    ? '$_selectedPrinterName（默认）'
-                                    : _selectedPrinterName),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
-                              color: t.textPrimary,
-                            ),
-                          ),
-                          if (target.printers.length > 1)
-                            Text(
-                              '共检测到 ${target.printers.length} 台物理打印机，点击切换',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: t.textSecondary,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    Icon(Icons.unfold_more_rounded,
-                        size: 20, color: t.textSecondary),
-                  ],
-                ),
-              ),
-            ),
-          ],
         ],
       ),
     );
-  }
-
-  Future<void> _showTargetPickerModal(XwrzTokens t) async {
-    final chosen = await showModalBottomSheet<XwrzPrintTarget>(
-      context: context,
-      backgroundColor: t.surfaceCard,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: t.textTertiary.withOpacity(0.4),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '选择出纸电脑',
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                  color: t.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Flexible(
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: _targets.length,
-                  separatorBuilder: (_, __) =>
-                      Divider(height: 1, color: t.borderHairline),
-                  itemBuilder: (_, idx) {
-                    final item = _targets[idx];
-                    final selected = item.id == _selectedTargetId;
-                    return ListTile(
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 6),
-                      leading: Icon(
-                        Icons.desktop_windows_rounded,
-                        color: selected ? t.accentText : t.textSecondary,
-                      ),
-                      title: Text(
-                        item.name,
-                        style: TextStyle(
-                          fontSize: 15.5,
-                          fontWeight:
-                              selected ? FontWeight.w700 : FontWeight.w500,
-                          color: t.textPrimary,
-                        ),
-                      ),
-                      subtitle: Text(
-                        item.printOnline
-                            ? '在线可出纸 · ${item.defaultPrinter.isNotEmpty ? item.defaultPrinter : "默认打印机"}'
-                            : '当前离线 · 提交后开机自动打印',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: item.printOnline
-                              ? t.signalReadyFg
-                              : t.textSecondary,
-                        ),
-                      ),
-                      trailing: selected
-                          ? Icon(Icons.check_rounded, color: t.accentText)
-                          : null,
-                      onTap: () => Navigator.of(ctx).pop(item),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (chosen != null && mounted) {
-      setState(() {
-        _selectedTargetId = chosen.id;
-        _selectedPrinterName = _resolveInitialPrinterForTarget(chosen);
-      });
-    }
-  }
-
-  Future<void> _showPrinterPickerModal(
-    XwrzTokens t,
-    XwrzPrintTarget target,
-  ) async {
-    final options = <String>['', ...target.printers];
-    final chosen = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: t.surfaceCard,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: t.textTertiary.withOpacity(0.4),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '选择 ${target.name} 上的打印机',
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                  color: t.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Flexible(
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: options.length,
-                  separatorBuilder: (_, __) =>
-                      Divider(height: 1, color: t.borderHairline),
-                  itemBuilder: (_, idx) {
-                    final prn = options[idx];
-                    final selected = prn == _selectedPrinterName;
-                    final isDefault =
-                        prn.isNotEmpty && prn == target.defaultPrinter;
-                    final title = prn.isEmpty
-                        ? (target.defaultPrinter.isNotEmpty
-                            ? '自动使用系统默认（${target.defaultPrinter}）'
-                            : '自动使用电脑系统默认打印机')
-                        : (isDefault ? '$prn（系统默认）' : prn);
-                    return ListTile(
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 6),
-                      leading: Icon(
-                        Icons.print_rounded,
-                        color: selected ? t.accentText : t.textSecondary,
-                      ),
-                      title: Text(
-                        title,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight:
-                              selected ? FontWeight.w700 : FontWeight.w500,
-                          color: t.textPrimary,
-                        ),
-                      ),
-                      trailing: selected
-                          ? Icon(Icons.check_rounded, color: t.accentText)
-                          : null,
-                      onTap: () => Navigator.of(ctx).pop(prn),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (chosen != null && mounted) {
-      setState(() => _selectedPrinterName = chosen);
-    }
   }
 
   Widget _buildPrintParametersCard(XwrzTokens t) {
