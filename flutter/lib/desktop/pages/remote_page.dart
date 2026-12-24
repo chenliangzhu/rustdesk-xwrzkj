@@ -983,6 +983,7 @@ class _RemotePageState extends State<RemotePage>
                         cursorOverImage: _cursorOverImage,
                         keyboardEnabled: _keyboardEnabled,
                         remoteCursorMoved: _remoteCursorMoved,
+                        showRemoteCursor: _showRemoteCursor,
                         listenerBuilder: (child) =>
                             _buildRawTouchAndPointerRegion(
                                 child, enterView, leaveView),
@@ -996,13 +997,16 @@ class _RemotePageState extends State<RemotePage>
     ];
 
     if (!_ffi.canvasModel.cursorEmbedded) {
-      paints
-          .add(Obx(() => _showRemoteCursor.isFalse || _remoteCursorMoved.isFalse
-              ? Offstage()
-              : CursorPaint(
+      paints.add(Obx(() => _showRemoteCursor.isFalse
+          ? Offstage()
+          : Positioned.fill(
+              child: IgnorePointer(
+                child: CursorPaint(
                   id: widget.id,
                   zoomCursor: _zoomCursor,
-                )));
+                ),
+              ),
+            )));
     }
     paints.add(
       Positioned(
@@ -1088,6 +1092,7 @@ class ImagePaint extends StatefulWidget {
   final RxBool cursorOverImage;
   final RxBool keyboardEnabled;
   final RxBool remoteCursorMoved;
+  final RxBool? showRemoteCursor;
   final Widget Function(Widget)? listenerBuilder;
 
   ImagePaint(
@@ -1098,6 +1103,7 @@ class ImagePaint extends StatefulWidget {
       required this.cursorOverImage,
       required this.keyboardEnabled,
       required this.remoteCursorMoved,
+      this.showRemoteCursor,
       this.listenerBuilder})
       : super(key: key);
 
@@ -1145,8 +1151,11 @@ class _ImagePaintState extends State<ImagePaint> {
                           ? SystemMouseCursors.none
                           : keyboardEnabled.isTrue
                               ? (() {
-                                  if (remoteCursorMoved.isTrue) {
-                                    _lastRemoteCursorMoved = true;
+                                  final showingPaintedRemoteCursor =
+                                      (widget.showRemoteCursor?.value ?? false);
+                                  if (showingPaintedRemoteCursor) {
+                                    _lastRemoteCursorMoved =
+                                        remoteCursorMoved.value;
                                     return SystemMouseCursors.none;
                                   } else {
                                     if (_lastRemoteCursorMoved) {
@@ -1349,8 +1358,11 @@ class _ImagePaintState extends State<ImagePaint> {
 
   MouseCursor _buildCustomCursor(BuildContext context, double scale) {
     final cursor = Provider.of<CursorModel>(context);
-    final cache = cursor.cache ?? preDefaultCursor.cache;
-    return buildCursorOfCache(cursor, scale, cache);
+    final cache = cursor.cache;
+    if (cache == null && isDesktop) {
+      return SystemMouseCursors.basic;
+    }
+    return buildCursorOfCache(cursor, scale, cache ?? preDefaultCursor.cache);
   }
 
   MouseCursor _buildDisabledCursor(BuildContext context, double scale) {
@@ -1467,11 +1479,10 @@ class CursorPaint extends StatelessWidget {
     final c = Provider.of<CanvasModel>(context);
     double hotx = m.hotx;
     double hoty = m.hoty;
-    if (m.image == null) {
-      if (preDefaultCursor.image != null) {
-        hotx = preDefaultCursor.image!.width / 2;
-        hoty = preDefaultCursor.image!.height / 2;
-      }
+    final hasRemoteImage = m.image != null;
+    if (!hasRemoteImage) {
+      hotx = 0;
+      hoty = 0;
     }
 
     double cx = c.x;
@@ -1504,13 +1515,63 @@ class CursorPaint extends StatelessWidget {
       scale = c.scale;
     }
 
+    if (!hasRemoteImage) {
+      return CustomPaint(
+        painter: _FallbackDesktopArrowPainter(x: x * (scale == 1.0 ? 1.0 : scale), y: y * (scale == 1.0 ? 1.0 : scale)),
+      );
+    }
+
     return CustomPaint(
       painter: ImagePainter(
-        image: m.image ?? preDefaultCursor.image,
+        image: m.image,
         x: x,
         y: y,
         scale: scale,
       ),
     );
   }
+}
+
+class _FallbackDesktopArrowPainter extends CustomPainter {
+  final double x;
+  final double y;
+
+  const _FallbackDesktopArrowPainter({required this.x, required this.y});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (x < -1000 || y < -1000) return;
+    canvas.save();
+    canvas.translate(x, y);
+    final path = Path()
+      ..moveTo(0, 0)
+      ..lineTo(0, 18)
+      ..lineTo(4.4, 13.8)
+      ..lineTo(7.8, 21.0)
+      ..lineTo(10.5, 19.7)
+      ..lineTo(7.1, 12.6)
+      ..lineTo(12.8, 12.6)
+      ..close();
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.fill
+        ..isAntiAlias = true,
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = const Color(0xFF111827)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.35
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true,
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _FallbackDesktopArrowPainter oldDelegate) =>
+      oldDelegate.x != x || oldDelegate.y != y;
 }

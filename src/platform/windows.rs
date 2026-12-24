@@ -208,6 +208,14 @@ pub fn get_cursor() -> ResultType<Option<u64>> {
             return Err(io::Error::last_os_error().into());
         }
         if ci.flags & CURSOR_SHOWING == 0 {
+            // Headless Windows PCs (no physical USB mouse plugged in) report CURSOR_SHOWING == 0
+            // and hCursor == NULL, leaving remote controllers without an arrow pointer.
+            if GetSystemMetrics(SM_MOUSEPRESENT) == 0 {
+                let arrow = LoadCursorW(null_mut(), IDC_ARROW);
+                if !arrow.is_null() {
+                    return Ok(Some(arrow as _));
+                }
+            }
             Ok(None)
         } else {
             Ok(Some(ci.hCursor as _))

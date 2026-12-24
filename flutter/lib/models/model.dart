@@ -2567,6 +2567,9 @@ class CanvasModel with ChangeNotifier {
         parent.target!.cursorModel.moveLocal(x, y);
       } else {
         try {
+          if (ShowRemoteCursorState.find(id).value) {
+            parent.target!.cursorModel.moveLocal(x, y);
+          }
           RemoteCursorMovedState.find(id).value = false;
         } catch (e) {
           //
