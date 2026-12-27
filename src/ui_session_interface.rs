@@ -1358,7 +1358,13 @@ impl<T: InvokeUiSession> Session<T> {
             lc.policy_relay = true;
             lc.peer_relay = true;
         }
-        self.lc.write().unwrap().peer_info = None;
+        {
+            let mut lc = self.lc.write().unwrap();
+            lc.peer_info = None;
+            // Clear transient packet-loss decoder blacklist so hardware H265/H264
+            // is never permanently downgraded to low-bitrate VP8/VP9 across reconnects.
+            lc.mark_unsupported.clear();
+        }
         self.reconnect_count.fetch_add(1, Ordering::SeqCst);
         let mut lock = self.thread.lock().unwrap();
         // No need to join the previous thread, because it will exit automatically.

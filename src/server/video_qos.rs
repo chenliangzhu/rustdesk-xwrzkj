@@ -394,12 +394,29 @@ impl VideoQoS {
 impl VideoQoS {
     // Initialize new user session
     pub fn on_connection_open(&mut self, id: i32) {
+        // Clear congestion/stall penalties on any lingering ghost connection from before
+        // a network drop (old TCP socket may take up to 30s to time out after client already reconnected).
+        for existing in self.users.values_mut() {
+            if existing.delay.stall_ticks > 0 {
+                existing.delay.stall_ticks = 0;
+                existing.delay.consecutive_bad_samples = 0;
+                existing.delay.stall_reference_fps = None;
+                existing.delay.delay_history.clear();
+            }
+        }
         let user = UserData {
             joined_at: Some(self.now()),
             ..Default::default()
         };
         self.users.insert(id, user);
         self.abr_config = Config::get_option("enable-abr") != "N";
+        // Always restore bitrate ratio back up to target quality on fresh connect / reconnect
+        // so a reconnected viewer never inherits a pre-disconnect crushed bitrate.
+        let target_ratio = self.latest_quality().ratio();
+        if self.ratio < target_ratio {
+            self.ratio = target_ratio;
+            self.adjust_ratio_instant = self.now();
+        }
     }
 
     // Clean up user session
@@ -408,6 +425,12 @@ impl VideoQoS {
         if self.users.is_empty() {
             *self = Default::default();
             return;
+        }
+        if !self.users.values().any(|u| u.delay.needs_bitrate_reduction()) {
+            let target_ratio = self.latest_quality().ratio();
+            if self.ratio < target_ratio {
+                self.ratio = target_ratio;
+            }
         }
         // The stream follows the remaining viewers at once; a departed viewer's
         // start-up guard left with its entry.
@@ -710,7 +733,7 @@ impl VideoQoS {
                         min = ratio_1mbps;
                     }
                 }
-                min.max(BR_MIN_HIGH_RESOLUTION)
+                min.max(0.28)
             }
             Quality::Low | Quality::Custom(_) => BR_MIN_HIGH_RESOLUTION,
         }
@@ -755,9 +778,10 @@ impl VideoQoS {
         let current_ratio = self.ratio;
         let current_bitrate = self.bitrate();
 
-        // Calculate ratio for adding 150kbps bandwidth
-        let ratio_add_150kbps = if current_bitrate > 0 {
-            Some((current_bitrate + 150) as f32 * current_ratio / current_bitrate as f32)
+        let recovering_below_target = current_ratio + 0.01 < target_ratio;
+        let step_kbps = if recovering_below_target { 450 } else { 150 };
+        let ratio_add_step = if current_bitrate > 0 {
+            Some((current_bitrate + step_kbps) as f32 * current_ratio / current_bitrate as f32)
         } else {
             None
         };
@@ -769,28 +793,31 @@ impl VideoQoS {
 
         // Three bad replies in a row confirm congestion; with a bitrate-targeted
         // encoder the bitrate is then the only thing that drains the queue, so it
-        // comes down hard.  Increases need every viewer below the threshold.
+        // comes down hard. When quality was previously cut below target_ratio,
+        // allow recovery even on static office/desktop screens (`!dynamic_screen`)
+        // so text and UI snap back to sharp clarity once RTT normalizes.
+        let allow_growth = dynamic_screen || recovering_below_target;
         if let Some(factor) = reduction {
             v = current_ratio * factor;
         } else if max_delay < 50 {
-            if dynamic_screen {
-                v = current_ratio * 1.15;
+            if allow_growth {
+                v = current_ratio * if recovering_below_target { 1.30 } else { 1.15 };
             }
         } else if max_delay < 100 {
-            if dynamic_screen {
-                v = current_ratio * 1.1;
+            if allow_growth {
+                v = current_ratio * if recovering_below_target { 1.18 } else { 1.1 };
             }
-        } else if dynamic_screen {
-            v = current_ratio * 1.05;
+        } else if allow_growth {
+            v = current_ratio * if recovering_below_target { 1.08 } else { 1.05 };
         }
 
         // Limit quality increase rate for better stability
-        if let Some(ratio_add_150kbps) = ratio_add_150kbps {
-            if v > ratio_add_150kbps
-                && ratio_add_150kbps > current_ratio
+        if let Some(ratio_add_step) = ratio_add_step {
+            if v > ratio_add_step
+                && ratio_add_step > current_ratio
                 && current_ratio >= BR_SPEED
             {
-                v = ratio_add_150kbps;
+                v = ratio_add_step;
             }
         }
 

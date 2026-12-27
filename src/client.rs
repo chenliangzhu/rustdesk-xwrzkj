@@ -3458,17 +3458,15 @@ impl LoginConfigHandler {
     ///
     /// * `q` - The image quality option.
     /// * `ignore_default` - Ignore the default value.
-    fn get_image_quality_enum(&self, q: &str, ignore_default: bool) -> Option<ImageQuality> {
+    fn get_image_quality_enum(&self, q: &str, _ignore_default: bool) -> Option<ImageQuality> {
         if q == "low" {
             Some(ImageQuality::Low)
         } else if q == "best" {
             Some(ImageQuality::Best)
-        } else if q == "balanced" {
-            if ignore_default {
-                None
-            } else {
-                Some(ImageQuality::Balanced)
-            }
+        } else if q == "balanced" || q.is_empty() {
+            // Always explicitly send Balanced on connect & reconnect so the server
+            // resets VideoQoS.ratio to full target quality instead of keeping a stale degraded ratio.
+            Some(ImageQuality::Balanced)
         } else {
             None
         }

@@ -155,6 +155,15 @@ impl<'a> StaticRefresh<'a> {
         }
     }
 
+    /// Re-arms static sharpening budget whenever ABR bitrate ratio climbs back up,
+    /// so static desktop text/windows immediately re-encode at crisp quality without
+    /// requiring the user to move windows around.
+    pub(super) fn on_quality_increased(&mut self) {
+        self.repeat_output_counter = 0;
+        self.repeat_output_limit = 0;
+        self.repeat_no_outputs = 0;
+    }
+
     pub(super) fn on_frame_encoded(&mut self, result: &FrameEncodeResult) {
         // VP8/VP9 rate control may drop a frame without an encoding error.
         // The latest input is still cached, so allow repeats even without output;
