@@ -368,17 +368,24 @@ pub const OPT_CLOUD_RECEIVE: &str = "xwrz-cloud-print-receive";
 pub const OPT_CLOUD_LAST: &str = "xwrz-cloud-print-last";
 
 fn api_post(path: &str, body: serde_json::Value) -> hbb_common::ResultType<serde_json::Value> {
+    static HTTP_CLIENT: std::sync::OnceLock<reqwest::blocking::Client> =
+        std::sync::OnceLock::new();
+
     let token = hbb_common::config::LocalConfig::get_option("access_token");
     if token.is_empty() {
         hbb_common::bail!("not logged in");
     }
     let url = format!("{}{}", crate::ui_interface::get_api_server(), path);
-    let resp = crate::common::post_request_sync(
-        url,
-        body.to_string(),
-        &format!("Authorization: Bearer {}", token),
-    )?;
-    Ok(serde_json::from_str(&resp)?)
+    let client = HTTP_CLIENT.get_or_init(|| crate::hbbs_http::create_http_client_with_url(&url));
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {}", token))
+        .header("Content-Type", "application/json")
+        .timeout(Duration::from_secs(180))
+        .body(body.to_string())
+        .send()?;
+    let resp_text = resp.text()?;
+    Ok(serde_json::from_str(&resp_text)?)
 }
 
 fn set_last_status(text: String) {
@@ -536,6 +543,7 @@ pub fn start_cloud_receiver() {
                 "hostname": crate::common::hostname(),
                 "supports_pdf": cfg!(windows),
                 "native_pdf_v2": cfg!(windows),
+                "long_timeout": true,
                 "printers": printers,
                 "default_printer": default_printer,
             });

@@ -9,8 +9,10 @@ Zero external dependencies — uses Python 3 standard library + SQLite WAL mode.
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import hmac
+import io
 import json
 import os
 import secrets
@@ -21,6 +23,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -69,6 +72,7 @@ def transcode_pdf_b64_to_xps_b64(pdf_b64: str, opts: dict) -> str:
             src_pdf = sliced_pdf
 
         out_xps = os.path.join(work_dir, "out.xps")
+        dpi = "-r200" if len(raw_pdf) > 1_800_000 else "-r300"
         xps_cmd = [
             gs_bin,
             "-dNOPAUSE",
@@ -76,7 +80,7 @@ def transcode_pdf_b64_to_xps_b64(pdf_b64: str, opts: dict) -> str:
             "-dSAFER",
             "-dQUIET",
             "-sDEVICE=xpswrite",
-            "-r300",
+            dpi,
         ]
         if fit_to_page:
             if orient == "landscape":
@@ -111,6 +115,132 @@ def transcode_pdf_b64_to_xps_b64(pdf_b64: str, opts: dict) -> str:
             return base64.b64encode(f.read()).decode("ascii")
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def split_oversized_job_for_legacy_client(
+    payload_b64: str, fmt: str, target_gz_bytes: int = 1_350_000
+) -> list[str]:
+    """Split an oversized multi-page XPS or PDF job into sequential page batches (< ~1.4 MB gzipped each)
+    so legacy 12-second-timeout Windows clients download and print large 20+ page documents over 3 Mbps
+    without timing out."""
+    raw = base64.b64decode(payload_b64)
+    gz_total = len(gzip.compress(payload_b64.encode("ascii"), compresslevel=5))
+    if gz_total <= 1_850_000:
+        return [payload_b64]
+
+    work_dir = tempfile.mkdtemp(prefix="xwrz_split_")
+    try:
+        if fmt == "xps":
+            gxps_bin = shutil.which("gxps")
+            if not gxps_bin:
+                return [payload_b64]
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+                    num_pages = sum(
+                        1 for n in zf.namelist() if n.lower().endswith(".fpage")
+                    )
+            except Exception:
+                num_pages = 0
+            if num_pages < 2:
+                return [payload_b64]
+            in_xps = os.path.join(work_dir, "in.xps")
+            with open(in_xps, "wb") as f:
+                f.write(raw)
+            num_batches = min(
+                num_pages, max(2, (gz_total + target_gz_bytes - 1) // target_gz_bytes)
+            )
+            step = max(1, (num_pages + num_batches - 1) // num_batches)
+            parts: list[str] = []
+            p = 1
+            idx = 0
+            while p <= num_pages:
+                p_end = min(num_pages, p + step - 1)
+                idx += 1
+                part_path = os.path.join(work_dir, f"part_{idx}.xps")
+                subprocess.run(
+                    [
+                        gxps_bin,
+                        "-dNOPAUSE",
+                        "-dBATCH",
+                        "-dSAFER",
+                        "-dQUIET",
+                        "-sDEVICE=xpswrite",
+                        "-r200",
+                        f"-dFirstPage={p}",
+                        f"-dLastPage={p_end}",
+                        f"-sOutputFile={part_path}",
+                        in_xps,
+                    ],
+                    check=True,
+                    timeout=90,
+                )
+                with open(part_path, "rb") as pf:
+                    parts.append(base64.b64encode(pf.read()).decode("ascii"))
+                p = p_end + 1
+            return parts if len(parts) >= 2 else [payload_b64]
+
+        if fmt == "pdf":
+            gs_bin = shutil.which("gs")
+            if not gs_bin:
+                return [payload_b64]
+            in_pdf = os.path.join(work_dir, "in.pdf")
+            with open(in_pdf, "wb") as f:
+                f.write(raw)
+            cnt_proc = subprocess.run(
+                [
+                    gs_bin,
+                    "-q",
+                    "-dNODISPLAY",
+                    "-dNOSAFER",
+                    "-c",
+                    f"({in_pdf}) (r) file runpdfbegin pdfpagecount = quit",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            try:
+                num_pages = int((cnt_proc.stdout or "").strip().splitlines()[-1])
+            except Exception:
+                num_pages = 0
+            if num_pages < 2:
+                return [payload_b64]
+            num_batches = min(
+                num_pages, max(2, (gz_total + target_gz_bytes - 1) // target_gz_bytes)
+            )
+            step = max(1, (num_pages + num_batches - 1) // num_batches)
+            parts = []
+            p = 1
+            idx = 0
+            while p <= num_pages:
+                p_end = min(num_pages, p + step - 1)
+                idx += 1
+                part_path = os.path.join(work_dir, f"part_{idx}.pdf")
+                subprocess.run(
+                    [
+                        gs_bin,
+                        "-dNOPAUSE",
+                        "-dBATCH",
+                        "-dSAFER",
+                        "-dQUIET",
+                        "-sDEVICE=pdfwrite",
+                        f"-dFirstPage={p}",
+                        f"-dLastPage={p_end}",
+                        f"-sOutputFile={part_path}",
+                        in_pdf,
+                    ],
+                    check=True,
+                    timeout=60,
+                )
+                with open(part_path, "rb") as pf:
+                    parts.append(base64.b64encode(pf.read()).decode("ascii"))
+                p = p_end + 1
+            return parts if len(parts) >= 2 else [payload_b64]
+    except Exception:
+        return [payload_b64]
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+    return [payload_b64]
 
 
 def get_conn() -> sqlite3.Connection:
@@ -229,6 +359,7 @@ def init_db() -> None:
                 ("status", "TEXT NOT NULL DEFAULT 'queued'"),
                 ("error_msg", "TEXT NOT NULL DEFAULT ''"),
                 ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+                ("attempts", "INTEGER NOT NULL DEFAULT 0"),
             ]:
                 if col_def[0] not in job_cols:
                     conn.execute(
@@ -360,8 +491,14 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, status: int, payload) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        accept_enc = (self.headers.get("Accept-Encoding") or "").lower()
+        use_gzip = len(raw) >= 1024 and "gzip" in accept_enc
+        if use_gzip:
+            raw = gzip.compress(raw, compresslevel=6)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
@@ -422,6 +559,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._send_json(200, [])
             return
 
+        pending_poll_job = None
         with _db_lock:
             conn = get_conn()
             try:
@@ -763,6 +901,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                     conn.close()
             return
 
+        pending_poll_job = None
         with _db_lock:
             conn = get_conn()
             try:
@@ -867,6 +1006,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                     now = int(time.time())
                     supports_pdf = bool((body or {}).get("supports_pdf"))
                     native_pdf_v2 = bool((body or {}).get("native_pdf_v2"))
+                    long_timeout = bool((body or {}).get("long_timeout"))
                     printers_in = (body or {}).get("printers")
                     def_prn_in = (body or {}).get("default_printer")
                     hostname_in = str((body or {}).get("hostname") or "").strip()[:64]
@@ -922,6 +1062,32 @@ class ApiHandler(BaseHTTPRequestHandler):
                             (now, now, my_id, uname),
                         )
 
+                    # Recover any stale 'printing' jobs that timed out mid-download before ACK
+                    stale_rows = conn.execute(
+                        """
+                        SELECT id, attempts, length(data) AS data_len
+                        FROM print_jobs
+                        WHERE username = ? AND target_id = ? AND status = 'printing' AND updated_at < ?
+                        """,
+                        (uname, my_id, now - 60),
+                    ).fetchall()
+                    for sr in stale_rows:
+                        if (sr["data_len"] or 0) == 0:
+                            conn.execute(
+                                "UPDATE print_jobs SET status = 'error', error_msg = '旧任务传输超时中断（服务端已升级 Gzip 加速与自动分片，请重新发送一次打印）', updated_at = ? WHERE id = ?",
+                                (now, sr["id"]),
+                            )
+                        elif (sr["attempts"] or 0) < 2:
+                            conn.execute(
+                                "UPDATE print_jobs SET status = 'queued', updated_at = ? WHERE id = ?",
+                                (now, sr["id"]),
+                            )
+                        else:
+                            conn.execute(
+                                "UPDATE print_jobs SET status = 'error', error_msg = '目标电脑接收打印数据超时未响应', data = '', updated_at = ? WHERE id = ?",
+                                (now, sr["id"]),
+                            )
+
                     can_server_xps = bool(shutil.which("gs"))
                     if supports_pdf or can_server_xps:
                         row = conn.execute(
@@ -947,177 +1113,290 @@ class ApiHandler(BaseHTTPRequestHandler):
                         self._send_json(200, {"job": None})
                         return
 
-                    try:
-                        opts_obj = json.loads(row["options_json"] or "{}")
-                    except Exception:
-                        opts_obj = {}
-
-                    payload_data = row["data"]
-                    out_format = row["format"] or "xps"
-
-                    # Any client without in-process native C++ PDF printing (`native_pdf_v2`)
-                    # receives pre-rendered native Windows XPS so it prints via C++ `PrintXPSRawData`
-                    # without ever spawning `powershell.exe`!
-                    if not native_pdf_v2 and out_format == "pdf" and can_server_xps:
-                        try:
-                            payload_data = transcode_pdf_b64_to_xps_b64(payload_data, opts_obj)
-                            out_format = "xps"
-                        except Exception as exc:
-                            if not supports_pdf:
-                                conn.execute(
-                                    "UPDATE print_jobs SET status = 'error', error_msg = ?, data = '', updated_at = ? WHERE id = ?",
-                                    (f"云端兼容转码失败: {exc}"[:300], now, row["id"]),
-                                )
-                                conn.commit()
-                                self._send_json(200, {"job": None})
-                                return
-
-                    if supports_pdf:
-                        conn.execute(
-                            "UPDATE print_jobs SET status = 'printing', data = '', updated_at = ? WHERE id = ?",
-                            (now, row["id"]),
-                        )
-                    else:
-                        conn.execute(
-                            "UPDATE print_jobs SET status = 'done', data = '', updated_at = ? WHERE id = ?",
-                            (now, row["id"]),
-                        )
-                    conn.commit()
-
-                    self._send_json(
-                        200,
-                        {
-                            "job": {
-                                "id": row["id"],
-                                "source_id": row["source_id"],
-                                "source_name": row["source_name"],
-                                "file_name": row["file_name"] or "",
-                                "format": out_format,
-                                "printer_name": row["printer_name"] or "",
-                                "options": opts_obj,
-                                "created_at": row["created_at"],
-                                "data": payload_data,
-                            }
-                        },
+                    job_dict = dict(row)
+                    attempts_now = int(job_dict.get("attempts") or 0) + 1
+                    # Keep `data` intact in DB until `/api/xwrz/print/ack` confirms completion!
+                    conn.execute(
+                        "UPDATE print_jobs SET status = 'printing', attempts = ?, updated_at = ? WHERE id = ?",
+                        (attempts_now, now, job_dict["id"]),
                     )
-                    return
+                    conn.commit()
+                    pending_poll_job = (
+                        uname,
+                        my_id,
+                        job_dict,
+                        attempts_now,
+                        supports_pdf,
+                        native_pdf_v2,
+                        long_timeout,
+                        can_server_xps,
+                    )
 
-                if path == "/api/xwrz/print/ack":
-                    jid = (body or {}).get("job_id")
-                    st = str((body or {}).get("status") or "done").lower().strip()
-                    if st not in ("done", "error"):
-                        st = "done"
-                    err_msg = str((body or {}).get("error") or "").strip()[:300]
-                    now = int(time.time())
-                    if jid is not None:
+                if pending_poll_job is None:
+                    if path == "/api/xwrz/print/ack":
+                        jid = (body or {}).get("job_id")
+                        st = str((body or {}).get("status") or "done").lower().strip()
+                        if st not in ("done", "error"):
+                            st = "done"
+                        err_msg = str((body or {}).get("error") or "").strip()[:300]
+                        now = int(time.time())
+                        if jid is not None:
+                            conn.execute(
+                                """
+                                UPDATE print_jobs
+                                SET status = ?, error_msg = ?, data = '', updated_at = ?
+                                WHERE id = ? AND username = ?
+                                """,
+                                (st, err_msg, now, int(jid), uname),
+                            )
+                            conn.commit()
+                        self._send_json(200, {"ok": True})
+                        return
+
+                    if path == "/api/ab/settings":
+                        self._send_json(200, {"max_peer_one_ab": 1000})
+                        return
+
+                    if path == "/api/ab/personal":
+                        self._send_json(200, {"guid": ab_guid, "rule": 3})
+                        return
+
+                    if path == "/api/ab/shared/profiles":
+                        self._send_json(200, {"total": 0, "data": []})
+                        return
+
+                    if path == "/api/ab/peers":
+                        target_guid = (qs.get("ab") or [ab_guid])[0]
+                        if target_guid != ab_guid:
+                            self._send_json(403, {"error": "Forbidden"})
+                            return
+                        rows = conn.execute(
+                            "SELECT * FROM ab_peers WHERE ab_guid = ? ORDER BY updated_at DESC",
+                            (ab_guid,),
+                        ).fetchall()
+                        data = [row_to_ab_peer(r) for r in rows]
+                        self._send_json(200, {"total": len(data), "data": data})
+                        return
+
+                    if path.startswith("/api/ab/tags/"):
+                        rows = conn.execute(
+                            "SELECT name, color FROM ab_tags WHERE ab_guid = ?", (ab_guid,)
+                        ).fetchall()
+                        self._send_json(
+                            200, [{"name": r["name"], "color": r["color"]} for r in rows]
+                        )
+                        return
+
+                    if path.startswith("/api/ab/peer/add/"):
+                        p = body if isinstance(body, dict) else {}
+                        pid = str(p.get("id") or "").strip()
+                        if not pid:
+                            self._send_json(400, {"error": "缺少设备 ID"})
+                            return
+                        tags_json = json.dumps(p.get("tags") or [], ensure_ascii=False)
                         conn.execute(
                             """
-                            UPDATE print_jobs
-                            SET status = ?, error_msg = ?, data = '', updated_at = ?
-                            WHERE id = ? AND username = ?
+                            INSERT INTO ab_peers (
+                                ab_guid, peer_id, username, hostname, alias, platform,
+                                tags_json, hash, force_always_relay, rdp_port, rdp_username,
+                                login_name, device_group_name, note, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(ab_guid, peer_id) DO UPDATE SET
+                                username = excluded.username,
+                                hostname = excluded.hostname,
+                                alias = excluded.alias,
+                                platform = excluded.platform,
+                                tags_json = excluded.tags_json,
+                                hash = CASE WHEN excluded.hash != '' THEN excluded.hash ELSE ab_peers.hash END,
+                                note = excluded.note,
+                                updated_at = excluded.updated_at
                             """,
-                            (st, err_msg, now, int(jid), uname),
+                            (
+                                ab_guid,
+                                pid,
+                                str(p.get("username") or ""),
+                                str(p.get("hostname") or ""),
+                                str(p.get("alias") or ""),
+                                str(p.get("platform") or ""),
+                                tags_json,
+                                str(p.get("hash") or ""),
+                                1 if p.get("forceAlwaysRelay") else 0,
+                                str(p.get("rdpPort") or ""),
+                                str(p.get("rdpUsername") or ""),
+                                str(p.get("loginName") or ""),
+                                str(p.get("device_group_name") or ""),
+                                str(p.get("note") or ""),
+                                int(time.time()),
+                            ),
                         )
                         conn.commit()
-                    self._send_json(200, {"ok": True})
-                    return
-
-                if path == "/api/ab/settings":
-                    self._send_json(200, {"max_peer_one_ab": 1000})
-                    return
-
-                if path == "/api/ab/personal":
-                    self._send_json(200, {"guid": ab_guid, "rule": 3})
-                    return
-
-                if path == "/api/ab/shared/profiles":
-                    self._send_json(200, {"total": 0, "data": []})
-                    return
-
-                if path == "/api/ab/peers":
-                    target_guid = (qs.get("ab") or [ab_guid])[0]
-                    if target_guid != ab_guid:
-                        self._send_json(403, {"error": "Forbidden"})
+                        self._send_empty(200)
                         return
-                    rows = conn.execute(
-                        "SELECT * FROM ab_peers WHERE ab_guid = ? ORDER BY updated_at DESC",
-                        (ab_guid,),
-                    ).fetchall()
-                    data = [row_to_ab_peer(r) for r in rows]
-                    self._send_json(200, {"total": len(data), "data": data})
-                    return
 
-                if path.startswith("/api/ab/tags/"):
-                    rows = conn.execute(
-                        "SELECT name, color FROM ab_tags WHERE ab_guid = ?", (ab_guid,)
-                    ).fetchall()
-                    self._send_json(
-                        200, [{"name": r["name"], "color": r["color"]} for r in rows]
-                    )
-                    return
-
-                if path.startswith("/api/ab/peer/add/"):
-                    p = body if isinstance(body, dict) else {}
-                    pid = str(p.get("id") or "").strip()
-                    if not pid:
-                        self._send_json(400, {"error": "缺少设备 ID"})
+                    if path.startswith("/api/ab/tag/add/"):
+                        p = body if isinstance(body, dict) else {}
+                        tname = str(p.get("name") or "").strip()
+                        tcolor = int(p.get("color") or 4278212052)
+                        if tname:
+                            conn.execute(
+                                "INSERT OR REPLACE INTO ab_tags (ab_guid, name, color) VALUES (?, ?, ?)",
+                                (ab_guid, tname, tcolor),
+                            )
+                            conn.commit()
+                        self._send_empty(200)
                         return
-                    tags_json = json.dumps(p.get("tags") or [], ensure_ascii=False)
-                    conn.execute(
-                        """
-                        INSERT INTO ab_peers (
-                            ab_guid, peer_id, username, hostname, alias, platform,
-                            tags_json, hash, force_always_relay, rdp_port, rdp_username,
-                            login_name, device_group_name, note, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(ab_guid, peer_id) DO UPDATE SET
-                            username = excluded.username,
-                            hostname = excluded.hostname,
-                            alias = excluded.alias,
-                            platform = excluded.platform,
-                            tags_json = excluded.tags_json,
-                            hash = CASE WHEN excluded.hash != '' THEN excluded.hash ELSE ab_peers.hash END,
-                            note = excluded.note,
-                            updated_at = excluded.updated_at
-                        """,
-                        (
-                            ab_guid,
-                            pid,
-                            str(p.get("username") or ""),
-                            str(p.get("hostname") or ""),
-                            str(p.get("alias") or ""),
-                            str(p.get("platform") or ""),
-                            tags_json,
-                            str(p.get("hash") or ""),
-                            1 if p.get("forceAlwaysRelay") else 0,
-                            str(p.get("rdpPort") or ""),
-                            str(p.get("rdpUsername") or ""),
-                            str(p.get("loginName") or ""),
-                            str(p.get("device_group_name") or ""),
-                            str(p.get("note") or ""),
-                            int(time.time()),
-                        ),
-                    )
-                    conn.commit()
-                    self._send_empty(200)
-                    return
 
-                if path.startswith("/api/ab/tag/add/"):
-                    p = body if isinstance(body, dict) else {}
-                    tname = str(p.get("name") or "").strip()
-                    tcolor = int(p.get("color") or 4278212052)
-                    if tname:
-                        conn.execute(
-                            "INSERT OR REPLACE INTO ab_tags (ab_guid, name, color) VALUES (?, ?, ?)",
-                            (ab_guid, tname, tcolor),
-                        )
-                        conn.commit()
                     self._send_empty(200)
-                    return
-
-                self._send_empty(200)
             finally:
                 conn.close()
+
+        if pending_poll_job is not None:
+            (
+                uname,
+                my_id,
+                job_dict,
+                attempts_now,
+                supports_pdf,
+                native_pdf_v2,
+                long_timeout,
+                can_server_xps,
+            ) = pending_poll_job
+            jid = job_dict["id"]
+            try:
+                opts_obj = json.loads(job_dict.get("options_json") or "{}")
+            except Exception:
+                opts_obj = {}
+
+            payload_data = job_dict["data"]
+            out_format = job_dict.get("format") or "xps"
+            file_name_out = job_dict.get("file_name") or ""
+
+            def _persist_split_parts(parts_list: list[str], part_fmt: str) -> str:
+                base_title = file_name_out or "打印文档"
+                now_ts = int(time.time())
+                with _db_lock:
+                    c2 = get_conn()
+                    try:
+                        c2.execute(
+                            "UPDATE print_jobs SET file_name = ?, format = ?, data = ?, updated_at = ? WHERE id = ?",
+                            (
+                                f"{base_title} (1/{len(parts_list)})"[:180],
+                                part_fmt,
+                                parts_list[0],
+                                now_ts,
+                                jid,
+                            ),
+                        )
+                        for idx_p, part_b64 in enumerate(parts_list[1:], start=2):
+                            c2.execute(
+                                """
+                                INSERT INTO print_jobs (
+                                    username, target_id, source_id, source_name, file_name,
+                                    format, printer_name, options_json, status, error_msg,
+                                    created_at, updated_at, attempts, data
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', '', ?, ?, 0, ?)
+                                """,
+                                (
+                                    uname,
+                                    my_id,
+                                    job_dict.get("source_id") or "",
+                                    job_dict.get("source_name") or "",
+                                    f"{base_title} ({idx_p}/{len(parts_list)})"[:180],
+                                    part_fmt,
+                                    job_dict.get("printer_name") or "",
+                                    job_dict.get("options_json") or "{}",
+                                    now_ts,
+                                    now_ts,
+                                    part_b64,
+                                ),
+                            )
+                        c2.commit()
+                    finally:
+                        c2.close()
+                return parts_list[0]
+
+            # 1) If legacy 12s client polls a large multi-page PDF, split PDF first so each chunk transcodes & downloads fast
+            if not long_timeout and out_format == "pdf":
+                pdf_parts = split_oversized_job_for_legacy_client(payload_data, "pdf")
+                if len(pdf_parts) >= 2:
+                    payload_data = _persist_split_parts(pdf_parts, "pdf")
+                    file_name_out = f"{file_name_out or '打印文档'} (1/{len(pdf_parts)})"[:180]
+
+            # 2) Any client without in-process C++ PDF printing (`native_pdf_v2`) receives native Windows XPS
+            if not native_pdf_v2 and out_format == "pdf" and can_server_xps:
+                try:
+                    payload_data = transcode_pdf_b64_to_xps_b64(payload_data, opts_obj)
+                    out_format = "xps"
+                except Exception as exc:
+                    if not supports_pdf:
+                        with _db_lock:
+                            c2 = get_conn()
+                            try:
+                                c2.execute(
+                                    "UPDATE print_jobs SET status = 'error', error_msg = ?, data = '', updated_at = ? WHERE id = ?",
+                                    (f"云端兼容转码失败: {exc}"[:300], int(time.time()), jid),
+                                )
+                                c2.commit()
+                            finally:
+                                c2.close()
+                        self._send_json(200, {"job": None})
+                        return
+
+            # 3) If legacy 12s client polls a large multi-page XPS (e.g. 24-page WPS XPS), split XPS into sequential <1.4 MB batches
+            if not long_timeout and out_format == "xps":
+                xps_parts = split_oversized_job_for_legacy_client(payload_data, "xps")
+                if len(xps_parts) >= 2:
+                    payload_data = _persist_split_parts(xps_parts, "xps")
+                    file_name_out = f"{file_name_out or '打印文档'} (1/{len(xps_parts)})"[:180]
+
+            try:
+                self._send_json(
+                    200,
+                    {
+                        "job": {
+                            "id": jid,
+                            "source_id": job_dict.get("source_id") or "",
+                            "source_name": job_dict.get("source_name") or "",
+                            "file_name": file_name_out,
+                            "format": out_format,
+                            "printer_name": job_dict.get("printer_name") or "",
+                            "options": opts_obj,
+                            "created_at": job_dict.get("created_at") or int(time.time()),
+                            "data": payload_data,
+                        }
+                    },
+                )
+            except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                with _db_lock:
+                    c2 = get_conn()
+                    try:
+                        if attempts_now < 2:
+                            c2.execute(
+                                "UPDATE print_jobs SET status = 'queued', updated_at = ? WHERE id = ? AND status = 'printing'",
+                                (int(time.time()), jid),
+                            )
+                        else:
+                            c2.execute(
+                                "UPDATE print_jobs SET status = 'error', error_msg = '目标电脑下载大文件超时中断', data = '', updated_at = ? WHERE id = ? AND status = 'printing'",
+                                (int(time.time()), jid),
+                            )
+                        c2.commit()
+                    finally:
+                        c2.close()
+                return
+
+            if not supports_pdf:
+                with _db_lock:
+                    c2 = get_conn()
+                    try:
+                        c2.execute(
+                            "UPDATE print_jobs SET status = 'done', data = '', updated_at = ? WHERE id = ?",
+                            (int(time.time()), jid),
+                        )
+                        c2.commit()
+                    finally:
+                        c2.close()
+            return
 
     def do_PUT(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
