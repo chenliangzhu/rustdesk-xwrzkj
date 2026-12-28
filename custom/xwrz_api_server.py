@@ -399,7 +399,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         return row
 
     def do_OPTIONS(self) -> None:
-        self._send_json(200, {})
+        self._send_empty(200)
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -1099,7 +1099,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                         ),
                     )
                     conn.commit()
-                    self._send_json(200, {})
+                    self._send_empty(200)
                     return
 
                 if path.startswith("/api/ab/tag/add/"):
@@ -1112,10 +1112,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                             (ab_guid, tname, tcolor),
                         )
                         conn.commit()
-                    self._send_json(200, {})
+                    self._send_empty(200)
                     return
 
-                self._send_json(200, {})
+                self._send_empty(200)
             finally:
                 conn.close()
 
@@ -1180,7 +1180,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                         vals,
                     )
                     conn.commit()
-                    self._send_json(200, {})
+                    self._send_empty(200)
                     return
 
                 if path.startswith("/api/ab/tag/rename/"):
@@ -1192,7 +1192,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                             (new_n, ab_guid, old_n),
                         )
                         conn.commit()
-                    self._send_json(200, {})
+                    self._send_empty(200)
                     return
 
                 if path.startswith("/api/ab/tag/update/"):
@@ -1204,10 +1204,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                             (tcolor, ab_guid, tname),
                         )
                         conn.commit()
-                    self._send_json(200, {})
+                    self._send_empty(200)
                     return
 
-                self._send_json(200, {})
+                self._send_empty(200)
             finally:
                 conn.close()
 
@@ -1233,7 +1233,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                             (ab_guid, str(pid)),
                         )
                     conn.commit()
-                    self._send_json(200, {})
+                    self._send_empty(200)
                     return
 
                 if path.startswith("/api/ab/tag/"):
@@ -1244,10 +1244,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                             (ab_guid, str(n)),
                         )
                     conn.commit()
-                    self._send_json(200, {})
+                    self._send_empty(200)
                     return
 
-                self._send_json(200, {})
+                self._send_empty(200)
             finally:
                 conn.close()
 

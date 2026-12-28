@@ -2001,11 +2001,24 @@ List<dynamic> _jsonDecodeRespList(String body, int statusCode) {
 
 String _jsonDecodeActionResp(http.Response resp) {
   var errMsg = '';
-  if (resp.statusCode == 200 && resp.body.isEmpty) {
+  final trimmed = resp.body.trim();
+  if (resp.statusCode == 200 &&
+      (trimmed.isEmpty ||
+          trimmed == '{}' ||
+          trimmed.toLowerCase() == 'null')) {
     // ok
+    return '';
   } else {
     try {
-      errMsg = jsonDecode(resp.body)['error'].toString();
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map) {
+        final rawErr = decoded['error'];
+        if (rawErr != null && rawErr.toString().isNotEmpty) {
+          errMsg = rawErr.toString();
+        } else if (resp.statusCode == 200) {
+          return '';
+        }
+      }
     } catch (_) {}
     if (errMsg.isEmpty) {
       if (resp.statusCode != 200) {
